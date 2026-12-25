@@ -90,7 +90,7 @@ export default function HomePage() {
             </div>
             <div>
               <span className="text-base font-bold tracking-tight text-white">
-                HearFirst
+                Choi Milo
               </span>
               <span className="ml-2 hidden rounded-full border border-violet-400/30 bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-200 sm:inline-block">
                 Hear Before You See

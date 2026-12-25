@@ -1,4 +1,4 @@
-# HearFirst (Audio-First Dating App) — Product & Engineering Planning Document
+# Choi Milo (Audio-First Dating App) — Product & Engineering Planning Document
 
 > **Core Philosophy:** *Hear the person before you see the person.*
 
@@ -6,7 +6,7 @@
 
 ## 1. Executive Summary
 
-**HearFirst** is an audio-first dating application designed for the Sarvam AI Hackathon. Unlike conventional swipe-based dating apps where photographs dominate discovery, HearFirst makes **voice, storytelling, humor, and communication style** the primary medium of identity and matching. Photographs remain completely hidden during discovery, matching, and initial messaging, and are only unlocked when **both** matched users independently express interest in meeting ("I'd like to meet you").
+**Choi Milo** is an audio-first dating application designed for the Sarvam AI Hackathon. Unlike conventional swipe-based dating apps where photographs dominate discovery, Choi Milo makes **voice, storytelling, humor, and communication style** the primary medium of identity and matching. Photographs remain completely hidden during discovery, matching, and initial messaging, and are only unlocked when **both** matched users independently express interest in meeting ("I'd like to meet you").
 
 ### Key Differentiators
 1. **Voice-First Discovery:** Profiles feature predefined avatars, display name, age, languages, AI-generated communication-style tags, and multi-prompt voice recordings—no photos.
@@ -18,7 +18,7 @@
 
 ## 2. Product Vision & Differentiation
 
-| Dimension | Conventional Apps (Hinge/Bumble) | HearFirst |
+| Dimension | Conventional Apps (Hinge/Bumble) | Choi Milo |
 | :--- | :--- | :--- |
 | **Primary Signal** | Profile photographs | Voice recordings & communication style |
 | **First Impression** | Visual attractiveness (< 2s swipe) | 30s–60s voice intro + prompt answers |
@@ -40,7 +40,7 @@
 ## 4. Detailed User Journeys
 
 ### Stage 1: Onboarding (18+)
-1. Welcome screen explaining "HearFirst: Hear before you see."
+1. Welcome screen explaining "Choi Milo: Hear before you see."
 2. Auth (Email/Phone/OAuth) + 18+ age verification.
 3. Basic profile: Display name, DOB, gender, gender preferences, location/distance, **multiple languages**, optional short bio, and **predefined avatar selection**.
 4. Consent screen for AI voice processing (clear explanation of what is analyzed and stored).

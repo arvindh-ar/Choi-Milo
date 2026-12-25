@@ -28,7 +28,7 @@ export async function analyzeVoiceRecording(params: {
 
   let transcript = transcriptHint?.trim() || "";
   let detectedLanguage = languages[0] || "English";
-  let sourceModel = "hearfirst-acoustic-heuristic-v1";
+  let sourceModel = "choi-milo-acoustic-heuristic-v1";
 
   // Attempt Sarvam AI Speech-to-Text if API key & audio are provided
   if (apiKey && audioBase64 && audioBase64.includes(",")) {

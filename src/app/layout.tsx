@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "HearFirst — Audio-First Dating",
+  title: "Choi Milo — Audio-First Dating",
   description:
     "Hear the person before you see the person. Connect through voice, storytelling, and communication style.",
 };

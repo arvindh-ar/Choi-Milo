@@ -323,18 +323,18 @@ const DB_FILE = path.join(DATA_DIR, "db.json");
 
 declare global {
   // eslint-disable-next-line no-var
-  var __hearfirstDb: DatabaseState | undefined;
+  var __choiMiloDb: DatabaseState | undefined;
 }
 
 function loadState(): DatabaseState {
-  if (global.__hearfirstDb) {
-    return global.__hearfirstDb;
+  if (global.__choiMiloDb) {
+    return global.__choiMiloDb;
   }
   try {
     if (fs.existsSync(DB_FILE)) {
       const raw = fs.readFileSync(DB_FILE, "utf-8");
       const parsed = JSON.parse(raw) as DatabaseState;
-      global.__hearfirstDb = parsed;
+      global.__choiMiloDb = parsed;
       return parsed;
     }
   } catch {
@@ -346,7 +346,7 @@ function loadState(): DatabaseState {
 }
 
 function saveState(state: DatabaseState): void {
-  global.__hearfirstDb = state;
+  global.__choiMiloDb = state;
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
