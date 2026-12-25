@@ -9,9 +9,111 @@ export interface VoiceAnalysisResult {
   sourceModel: string;
 }
 
+export class SarvamApiError extends Error {
+  status: number;
+
+  constructor(message: string, status = 502) {
+    super(message);
+    this.name = "SarvamApiError";
+    this.status = status;
+  }
+}
+
+const VALID_CATEGORIES = new Set<VoiceTag["category"]>([
+  "communication_style",
+  "delivery_style",
+  "conversational",
+]);
+const VALID_PITCH_VARIATION = new Set<SpeechMetrics["pitchVariation"]>([
+  "steady",
+  "moderate",
+  "high",
+]);
+const VALID_VOCAL_ENERGY = new Set<SpeechMetrics["vocalEnergy"]>([
+  "calm",
+  "moderate",
+  "high",
+]);
+
+interface SarvamTagResponse {
+  tags?: Array<{
+    name?: string;
+    confidence?: number;
+    category?: string;
+  }>;
+  pitchVariation?: string;
+  vocalEnergy?: string;
+  feedback?: string[];
+}
+
 /**
- * Analyzes an uploaded voice recording using Sarvam AI (when SARVAM_API_KEY is set)
- * with a deterministic acoustic + heuristic fallback for offline hackathon demos.
+ * Optional fast safety/moderation check using Sarvam Prism (`sarvam-prism` via `/v2/systemone`).
+ * Blocks clearly unsafe transcripts (422), while failing open if Prism is unavailable
+ * since Prism is optional.
+ */
+async function checkSafetyWithPrism(
+  apiKey: string,
+  transcript: string
+): Promise<boolean> {
+  try {
+    const res = await fetch("https://api.sarvam.ai/v2/systemone", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "sarvam-prism",
+        state: transcript,
+        questions: {
+          moderation: {
+            type: "choice",
+            instructions:
+              "Is this voice-dating prompt transcript safe and respectful?",
+            criteria: {
+              safe: "Respectful, friendly, or normal dating conversation",
+              unsafe:
+                "Harassment, hate speech, explicit sexual content, threats, or spam",
+            },
+          },
+        },
+      }),
+    });
+
+    if (!res.ok) return false;
+
+    const json = (await res.json()) as {
+      answers?: {
+        moderation?: {
+          choice?: string;
+          probabilities?: Record<string, number>;
+        };
+      };
+    };
+
+    const mod = json.answers?.moderation;
+    if (
+      mod?.choice === "unsafe" &&
+      (mod.probabilities?.unsafe ?? 0) >= 0.7
+    ) {
+      throw new SarvamApiError(
+        "Recording did not pass Sarvam Prism safety moderation. Please keep voice prompts respectful.",
+        422
+      );
+    }
+    return true;
+  } catch (err) {
+    if (err instanceof SarvamApiError) throw err;
+    return false;
+  }
+}
+
+/**
+ * Analyzes an uploaded voice recording using Sarvam AI:
+ * 1. Saaras v3 (`saaras:v3`) [compulsory for audio] for multilingual STT & language ID.
+ * 2. Sarvam Prism (`sarvam-prism`) [optional] for fast safety/moderation triage.
+ * 3. Sarvam 105B (`sarvam-105b` via `/v2/chat/completions`) [compulsory] for structured
+ *    communication-style tagging and speaking feedback.
  *
  * Guardrail: Tags describe observable characteristics of the recording only—never
  * sensitive attributes, mental health, intelligence, or trustworthiness.
@@ -23,158 +125,212 @@ export async function analyzeVoiceRecording(params: {
   promptTitle: string;
   audioBase64?: string | null;
 }): Promise<VoiceAnalysisResult> {
-  const { transcriptHint, durationSec, languages, promptTitle, audioBase64 } = params;
-  const apiKey = process.env.SARVAM_API_KEY;
+  const { transcriptHint, durationSec, languages, promptTitle, audioBase64 } =
+    params;
+
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    throw new SarvamApiError(
+      "SARVAM_API_KEY is required. Please set it in .env.local to analyze voice recordings.",
+      500
+    );
+  }
 
   let transcript = transcriptHint?.trim() || "";
   let detectedLanguage = languages[0] || "English";
-  let sourceModel = "choi-milo-acoustic-heuristic-v1";
+  let usedStt = false;
 
-  // Attempt Sarvam AI Speech-to-Text if API key & audio are provided
-  if (apiKey && audioBase64 && audioBase64.includes(",")) {
-    try {
-      const base64Data = audioBase64.split(",")[1];
-      const buffer = Buffer.from(base64Data, "base64");
-      const formData = new FormData();
-      const blob = new Blob([buffer], { type: "audio/webm" });
-      formData.append("file", blob, "recording.webm");
-      formData.append("model", "saarika:v2");
+  // 1. Transcribe audio with Sarvam Saaras v3 when audio is provided
+  if (audioBase64 && audioBase64.includes(",")) {
+    const [header, base64Data] = audioBase64.split(",");
+    const mimeMatch = header.match(/data:([^;]+);/);
+    const mimeType = mimeMatch ? mimeMatch[1] : "audio/webm";
+    const ext = mimeType.includes("wav")
+      ? "wav"
+      : mimeType.includes("mp3") || mimeType.includes("mpeg")
+        ? "mp3"
+        : "webm";
 
-      const sttRes = await fetch("https://api.sarvam.ai/speech-to-text", {
-        method: "POST",
-        headers: {
-          "api-subscription-key": apiKey,
-        },
-        body: formData,
-      });
+    const buffer = Buffer.from(base64Data, "base64");
+    const formData = new FormData();
+    const blob = new Blob([buffer], { type: mimeType });
+    formData.append("file", blob, `recording.${ext}`);
+    formData.append("model", "saaras:v3");
+    formData.append("mode", "transcribe");
 
-      if (sttRes.ok) {
-        const sttJson = (await sttRes.json()) as {
-          transcript?: string;
-          language_code?: string;
-        };
-        if (sttJson.transcript) {
-          transcript = sttJson.transcript;
-          sourceModel = "sarvam-saarika-v2";
-        }
-        if (sttJson.language_code) {
-          detectedLanguage = sttJson.language_code;
-        }
-      }
-    } catch {
-      // Gracefully fall back to heuristic analysis
+    const sttRes = await fetch("https://api.sarvam.ai/speech-to-text", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+      },
+      body: formData,
+    });
+
+    if (!sttRes.ok) {
+      const errText = await sttRes.text().catch(() => "");
+      throw new SarvamApiError(
+        `Sarvam Saaras STT failed (${sttRes.status}): ${errText || sttRes.statusText}`,
+        502
+      );
     }
+
+    const sttJson = (await sttRes.json()) as {
+      transcript?: string;
+      language_code?: string;
+    };
+
+    if (!sttJson.transcript?.trim()) {
+      throw new SarvamApiError(
+        "Sarvam Saaras STT returned an empty transcript. Please try recording again clearly.",
+        422
+      );
+    }
+
+    transcript = sttJson.transcript.trim();
+    if (sttJson.language_code) {
+      detectedLanguage = sttJson.language_code;
+    }
+    usedStt = true;
   }
 
   if (!transcript) {
-    transcript = `Recorded response to "${promptTitle}" (${durationSec}s).`;
+    throw new SarvamApiError(
+      "An audio recording or speech transcript is required for Sarvam AI analysis.",
+      400
+    );
   }
 
-  const lower = transcript.toLowerCase();
+  // 2. Optional fast safety check with Sarvam Prism (/v2/systemone)
+  const usedPrism = await checkSafetyWithPrism(apiKey, transcript);
+
+  // Compute objective speaking pace (WPM) from duration & transcript
   const wordCount = transcript.split(/\s+/).filter(Boolean).length;
   const wpm = durationSec > 0 ? Math.round((wordCount / durationSec) * 60) : 120;
-
   const speakingPace: SpeechMetrics["speakingPace"] =
     wpm < 105 ? "slow" : wpm > 155 ? "brisk" : "moderate";
 
-  const hasHumor =
-    /laugh|funny|joke|hilarious|meme|comedy|awkward|oops|haha/.test(lower);
-  const hasStory =
-    /remember|when i|one day|story|trip|decided|happened|suddenly/.test(lower);
-  const hasQuestion = /\?/.test(transcript);
-  const hasPassion =
-    /love|obsessed|passion|hours|favorite|favourite|amazing|fascinat/.test(lower);
-  const isCalm = /quiet|peace|slow|morning|tea|coffee|calm|book|rain/.test(lower);
+  // 2. Analyze communication style with Sarvam 105B (/v2/chat/completions)
+  const llmRes = await fetch("https://api.sarvam.ai/v2/chat/completions", {
+    method: "POST",
+    headers: {
+      "api-subscription-key": apiKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: "sarvam-105b",
+      temperature: 0.3,
+      response_format: { type: "json_object" },
+      messages: [
+        {
+          role: "system",
+          content: [
+            "You analyze short voice-dating prompt transcripts for Choi Milo.",
+            "Return ONLY valid JSON matching this exact schema:",
+            "{",
+            '  "tags": [{ "name": "snake_case_tag", "confidence": 0.0-1.0, "category": "communication_style" | "delivery_style" | "conversational" }],',
+            '  "pitchVariation": "steady" | "moderate" | "high",',
+            '  "vocalEnergy": "calm" | "moderate" | "high",',
+            '  "feedback": ["short supportive tip 1", "short supportive tip 2"]',
+            "}",
+            "Rules:",
+            "- Provide 2 to 4 tags describing ONLY observable communication/delivery traits (e.g., storyteller, humorous_delivery, speaks_passionately, calm, expressive, conversational, thoughtful, curious, warm).",
+            "- NEVER infer clinical traits, mental health, intelligence, attractiveness, or trustworthiness.",
+            "- Provide 2 to 3 concise, encouraging feedback sentences.",
+          ].join("\n"),
+        },
+        {
+          role: "user",
+          content: JSON.stringify({
+            promptTitle,
+            durationSec,
+            speakingPace,
+            detectedLanguage,
+            transcript,
+          }),
+        },
+      ],
+    }),
+  });
 
-  const tags: VoiceTag[] = [];
+  if (!llmRes.ok) {
+    const errText = await llmRes.text().catch(() => "");
+    throw new SarvamApiError(
+      `Sarvam 105B analysis failed (${llmRes.status}): ${errText || llmRes.statusText}`,
+      502
+    );
+  }
 
-  if (hasStory) {
-    tags.push({
-      name: "storyteller",
-      confidence: 0.91,
-      category: "communication_style",
-      enabled: true,
-    });
+  const llmJson = (await llmRes.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const rawContent = llmJson.choices?.[0]?.message?.content;
+  if (!rawContent) {
+    throw new SarvamApiError(
+      "Sarvam 105B returned an empty analysis response.",
+      502
+    );
   }
-  if (hasHumor) {
-    tags.push({
-      name: "humorous_delivery",
-      confidence: 0.86,
-      category: "delivery_style",
-      enabled: true,
-    });
+
+  let parsed: SarvamTagResponse;
+  try {
+    parsed = JSON.parse(rawContent) as SarvamTagResponse;
+  } catch {
+    throw new SarvamApiError(
+      "Sarvam 105B returned invalid JSON for voice analysis.",
+      502
+    );
   }
-  if (hasPassion) {
-    tags.push({
-      name: "speaks_passionately",
-      confidence: 0.89,
-      category: "delivery_style",
+
+  const tags: VoiceTag[] = (parsed.tags || [])
+    .filter((t) => typeof t.name === "string" && t.name.trim().length > 0)
+    .slice(0, 4)
+    .map((t) => ({
+      name: t.name!.trim().toLowerCase().replace(/\s+/g, "_"),
+      confidence: Math.min(1, Math.max(0.5, Number(t.confidence) || 0.85)),
+      category: VALID_CATEGORIES.has(t.category as VoiceTag["category"])
+        ? (t.category as VoiceTag["category"])
+        : "communication_style",
       enabled: true,
-    });
-  }
-  if (isCalm) {
-    tags.push({
-      name: "calm",
-      confidence: 0.84,
-      category: "communication_style",
-      enabled: true,
-    });
-  } else {
-    tags.push({
-      name: "expressive",
-      confidence: 0.88,
-      category: "communication_style",
-      enabled: true,
-    });
-  }
-  if (hasQuestion) {
-    tags.push({
-      name: "conversational",
-      confidence: 0.83,
-      category: "conversational",
-      enabled: true,
-    });
-  } else if (tags.length < 3) {
-    tags.push({
-      name: "thoughtful",
-      confidence: 0.81,
-      category: "communication_style",
-      enabled: true,
-    });
+    }));
+
+  if (tags.length === 0) {
+    throw new SarvamApiError(
+      "Sarvam 105B did not return any communication-style tags.",
+      502
+    );
   }
 
   const speechMetrics: SpeechMetrics = {
     speakingPace,
     pitchRange: "medium",
-    pitchVariation: hasPassion || hasHumor ? "high" : "moderate",
-    vocalEnergy: isCalm ? "calm" : hasPassion ? "high" : "moderate",
+    pitchVariation: VALID_PITCH_VARIATION.has(
+      parsed.pitchVariation as SpeechMetrics["pitchVariation"]
+    )
+      ? (parsed.pitchVariation as SpeechMetrics["pitchVariation"])
+      : "moderate",
+    vocalEnergy: VALID_VOCAL_ENERGY.has(
+      parsed.vocalEnergy as SpeechMetrics["vocalEnergy"]
+    )
+      ? (parsed.vocalEnergy as SpeechMetrics["vocalEnergy"])
+      : "moderate",
   };
 
-  const feedback: string[] = [];
-  if (durationSec < 12) {
-    feedback.push("A slightly longer clip (20–30s) gives listeners more of your natural rhythm.");
-  } else {
-    feedback.push("Great clip length—long enough to convey warmth and personality.");
-  }
+  const feedback = (parsed.feedback || [])
+    .filter((f): f is string => typeof f === "string" && f.trim().length > 0)
+    .slice(0, 3);
 
-  if (speakingPace === "brisk") {
-    feedback.push("Your speaking pace was brisk; adding brief pauses between ideas can boost clarity.");
-  } else if (speakingPace === "moderate") {
-    feedback.push("Balanced, conversational pacing makes your voice easy to follow.");
-  } else {
-    feedback.push("Thoughtful, unhurried pacing gives your recording a calm presence.");
-  }
-
-  if (hasStory || hasHumor) {
-    feedback.push("Expressive storytelling cues help listeners feel like they're in a real conversation.");
-  }
+  const models = [
+    ...(usedStt ? ["sarvam-saaras-v3"] : []),
+    ...(usedPrism ? ["sarvam-prism"] : []),
+    "sarvam-105b",
+  ];
 
   return {
     transcript,
     detectedLanguage,
-    tags: tags.slice(0, 4),
+    tags,
     speechMetrics,
     feedback,
-    sourceModel,
+    sourceModel: models.join("+"),
   };
 }

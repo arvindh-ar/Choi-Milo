@@ -5,7 +5,7 @@ import {
   getUserById,
   toggleRecordingTag,
 } from "@/lib/store";
-import { analyzeVoiceRecording } from "@/lib/voiceAnalysis";
+import { analyzeVoiceRecording, SarvamApiError } from "@/lib/voiceAnalysis";
 import { VoiceRecording } from "@/lib/types";
 
 export async function POST(req: Request) {
@@ -24,13 +24,23 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "User not found" }, { status: 404 });
   }
 
-  const analysis = await analyzeVoiceRecording({
-    transcriptHint: body.transcriptHint || body.accompanyingText,
-    durationSec: body.durationSec || 15,
-    languages: user.languages,
-    promptTitle: body.promptTitle,
-    audioBase64: body.audioDataUrl,
-  });
+  let analysis;
+  try {
+    analysis = await analyzeVoiceRecording({
+      transcriptHint: body.transcriptHint || body.accompanyingText,
+      durationSec: body.durationSec || 15,
+      languages: user.languages,
+      promptTitle: body.promptTitle,
+      audioBase64: body.audioDataUrl,
+    });
+  } catch (err) {
+    if (err instanceof SarvamApiError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    const message =
+      err instanceof Error ? err.message : "Voice analysis failed";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 
   const rec: VoiceRecording = {
     id: `rec_${Date.now()}`,

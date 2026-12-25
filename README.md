@@ -13,14 +13,14 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
-### Optional: Enable Sarvam AI Speech-to-Text
+### Required: Configure Sarvam AI API Key
 Create a `.env.local` file (see `.env.example`):
 
 ```env
 SARVAM_API_KEY=your_sarvam_api_key_here
 ```
 
-If `SARVAM_API_KEY` is not set, the app automatically uses a deterministic acoustic & transcript-heuristic fallback so the entire hackathon demo works offline.
+`SARVAM_API_KEY` is required for Voice Studio analysis: **Saaras v3** (`saaras:v3`) transcribes and detects the spoken language of uploaded audio, and **Sarvam 105B** (`sarvam-105b`) generates observable communication-style tags and speaking feedback.
 
 ## Hackathon Demo Flow (1-Screen Two-Sided Walkthrough)
 
@@ -37,6 +37,6 @@ Use the **Demo Persona** switcher in the top bar to demonstrate both sides of th
 - [PLAN.md](./PLAN.md) — Comprehensive Product & Engineering Planning Document
 - `src/lib/types.ts` — Core domain types & privacy-safe DTOs
 - `src/lib/store.ts` — JSON-persisted store (`.data/db.json`) with seeded personas
-- `src/lib/voiceAnalysis.ts` — Sarvam AI `saarika:v2` integration + fallback tagger
+- `src/lib/voiceAnalysis.ts` — Compulsory Sarvam AI integration (`saaras:v3` STT + `sarvam-105b` tagging)
 - `src/app/api/*` — REST API endpoints for discovery, recordings, likes, matches, questions, messages, and meeting consent
 - `src/components/*` — AudioPlayer, VoiceRecorder, DiscoveryView, MatchesView, ProfileView
