@@ -1,8 +1,8 @@
-# HearFirst — Audio-First Dating App (Sarvam AI Hackathon MVP)
+# Choi Milo — Audio-First Dating App (Sarvam AI Hackathon MVP)
 
 > **Hear the person before you see the person.**
 
-HearFirst is an audio-first dating application where users connect through voice recordings, storytelling, humor, and communication style rather than profile photographs. Photos remain hidden until **both** matched users independently tap **"I'd like to meet you"**.
+Choi Milo is an audio-first dating application where users connect through voice recordings, storytelling, humor, and communication style rather than profile photographs. Photos remain hidden until **both** matched users independently tap **"I'd like to meet you"**.
 
 ## Quickstart
 
