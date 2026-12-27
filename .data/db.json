@@ -1,0 +1,566 @@
+{
+  "users": [
+    {
+      "id": "user_aarav",
+      "displayName": "Aarav",
+      "age": 26,
+      "gender": "man",
+      "preferredGenders": [
+        "woman",
+        "non-binary"
+      ],
+      "minAge": 22,
+      "maxAge": 31,
+      "languages": [
+        "English",
+        "Hindi",
+        "Kannada"
+      ],
+      "location": "Bengaluru",
+      "bio": "Product designer who brews too much filter coffee and collects weird movie trivia.",
+      "avatarId": "aurora",
+      "interests": [
+        "Filter Coffee",
+        "Indie Cinema",
+        "Stand-up",
+        "Night Walks"
+      ],
+      "privatePhotoUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22400%22%20height%3D%22480%22%20viewBox%3D%220%200%20400%20480%22%3E%0A%20%20%20%20%3Cdefs%3E%0A%20%20%20%20%20%20%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%0A%20%20%20%20%20%20%20%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%235b21b6%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23db2777%22%2F%3E%0A%20%20%20%20%20%20%3C%2FlinearGradient%3E%0A%20%20%20%20%3C%2Fdefs%3E%0A%20%20%20%20%3Crect%20width%3D%22400%22%20height%3D%22480%22%20rx%3D%2228%22%20fill%3D%22url(%23g)%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22200%22%20cy%3D%22175%22%20r%3D%2276%22%20fill%3D%22%23fde047%22%20opacity%3D%220.28%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22200%22%20cy%3D%22175%22%20r%3D%2256%22%20fill%3D%22%23ffffff%22%20opacity%3D%220.9%22%2F%3E%0A%20%20%20%20%3Cpath%20d%3D%22M92%20420%20C92%20315%2C%20308%20315%2C%20308%20420%20Z%22%20fill%3D%22%23ffffff%22%20opacity%3D%220.88%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22200%22%20y%3D%22196%22%20font-family%3D%22system-ui%2C%20sans-serif%22%20font-size%3D%2254%22%20font-weight%3D%22700%22%20fill%3D%22%235b21b6%22%20text-anchor%3D%22middle%22%3EA%3C%2Ftext%3E%0A%20%20%20%20%3Crect%20x%3D%2228%22%20y%3D%22408%22%20width%3D%22344%22%20height%3D%2244%22%20rx%3D%2214%22%20fill%3D%22%230b0a10%22%20opacity%3D%220.55%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22200%22%20y%3D%22436%22%20font-family%3D%22system-ui%2C%20sans-serif%22%20font-size%3D%2216%22%20font-weight%3D%22600%22%20fill%3D%22%23ffffff%22%20text-anchor%3D%22middle%22%3EAarav%20%E2%80%A2%20Photo%20Unlocked%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "aiConsent": true,
+      "createdAt": "2026-12-27T13:38:40.760Z"
+    },
+    {
+      "id": "user_meera",
+      "displayName": "Meera",
+      "age": 24,
+      "gender": "woman",
+      "preferredGenders": [
+        "man"
+      ],
+      "minAge": 23,
+      "maxAge": 32,
+      "languages": [
+        "English",
+        "Marathi",
+        "Hindi"
+      ],
+      "location": "Mumbai",
+      "bio": "Audio storyteller & late-night radio nerd. Tell me what you're obsessed with lately.",
+      "avatarId": "lotus",
+      "interests": [
+        "Podcasts",
+        "Monsoon Drives",
+        "Poetry",
+        "Street Food"
+      ],
+      "privatePhotoUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22400%22%20height%3D%22480%22%20viewBox%3D%220%200%20400%20480%22%3E%0A%20%20%20%20%3Cdefs%3E%0A%20%20%20%20%20%20%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%0A%20%20%20%20%20%20%20%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23be185d%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23ea580c%22%2F%3E%0A%20%20%20%20%20%20%3C%2FlinearGradient%3E%0A%20%20%20%20%3C%2Fdefs%3E%0A%20%20%20%20%3Crect%20width%3D%22400%22%20height%3D%22480%22%20rx%3D%2228%22%20fill%3D%22url(%23g)%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22200%22%20cy%3D%22175%22%20r%3D%2276%22%20fill%3D%22%23fbcfe8%22%20opacity%3D%220.28%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22200%22%20cy%3D%22175%22%20r%3D%2256%22%20fill%3D%22%23ffffff%22%20opacity%3D%220.9%22%2F%3E%0A%20%20%20%20%3Cpath%20d%3D%22M92%20420%20C92%20315%2C%20308%20315%2C%20308%20420%20Z%22%20fill%3D%22%23ffffff%22%20opacity%3D%220.88%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22200%22%20y%3D%22196%22%20font-family%3D%22system-ui%2C%20sans-serif%22%20font-size%3D%2254%22%20font-weight%3D%22700%22%20fill%3D%22%23be185d%22%20text-anchor%3D%22middle%22%3EM%3C%2Ftext%3E%0A%20%20%20%20%3Crect%20x%3D%2228%22%20y%3D%22408%22%20width%3D%22344%22%20height%3D%2244%22%20rx%3D%2214%22%20fill%3D%22%230b0a10%22%20opacity%3D%220.55%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22200%22%20y%3D%22436%22%20font-family%3D%22system-ui%2C%20sans-serif%22%20font-size%3D%2216%22%20font-weight%3D%22600%22%20fill%3D%22%23ffffff%22%20text-anchor%3D%22middle%22%3EMeera%20%E2%80%A2%20Photo%20Unlocked%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "aiConsent": true,
+      "createdAt": "2026-12-27T13:38:40.760Z"
+    },
+    {
+      "id": "user_ananya",
+      "displayName": "Ananya",
+      "age": 25,
+      "gender": "woman",
+      "preferredGenders": [
+        "man",
+        "non-binary"
+      ],
+      "minAge": 23,
+      "maxAge": 32,
+      "languages": [
+        "English",
+        "Tamil",
+        "Hindi"
+      ],
+      "location": "Chennai",
+      "bio": "Marine biologist by day, terrible bathroom singer by night.",
+      "avatarId": "ocean",
+      "interests": [
+        "Ocean Conservation",
+        "Jazz",
+        "Board Games",
+        "Baking"
+      ],
+      "privatePhotoUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22400%22%20height%3D%22480%22%20viewBox%3D%220%200%20400%20480%22%3E%0A%20%20%20%20%3Cdefs%3E%0A%20%20%20%20%20%20%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%0A%20%20%20%20%20%20%20%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%230284c7%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%234f46e5%22%2F%3E%0A%20%20%20%20%20%20%3C%2FlinearGradient%3E%0A%20%20%20%20%3C%2Fdefs%3E%0A%20%20%20%20%3Crect%20width%3D%22400%22%20height%3D%22480%22%20rx%3D%2228%22%20fill%3D%22url(%23g)%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22200%22%20cy%3D%22175%22%20r%3D%2276%22%20fill%3D%22%23a5f3fc%22%20opacity%3D%220.28%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22200%22%20cy%3D%22175%22%20r%3D%2256%22%20fill%3D%22%23ffffff%22%20opacity%3D%220.9%22%2F%3E%0A%20%20%20%20%3Cpath%20d%3D%22M92%20420%20C92%20315%2C%20308%20315%2C%20308%20420%20Z%22%20fill%3D%22%23ffffff%22%20opacity%3D%220.88%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22200%22%20y%3D%22196%22%20font-family%3D%22system-ui%2C%20sans-serif%22%20font-size%3D%2254%22%20font-weight%3D%22700%22%20fill%3D%22%230284c7%22%20text-anchor%3D%22middle%22%3EA%3C%2Ftext%3E%0A%20%20%20%20%3Crect%20x%3D%2228%22%20y%3D%22408%22%20width%3D%22344%22%20height%3D%2244%22%20rx%3D%2214%22%20fill%3D%22%230b0a10%22%20opacity%3D%220.55%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22200%22%20y%3D%22436%22%20font-family%3D%22system-ui%2C%20sans-serif%22%20font-size%3D%2216%22%20font-weight%3D%22600%22%20fill%3D%22%23ffffff%22%20text-anchor%3D%22middle%22%3EAnanya%20%E2%80%A2%20Photo%20Unlocked%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "aiConsent": true,
+      "createdAt": "2026-12-27T13:38:40.760Z"
+    },
+    {
+      "id": "user_rohan",
+      "displayName": "Rohan",
+      "age": 27,
+      "gender": "man",
+      "preferredGenders": [
+        "woman"
+      ],
+      "minAge": 22,
+      "maxAge": 30,
+      "languages": [
+        "English",
+        "Hindi",
+        "Punjabi"
+      ],
+      "location": "Delhi",
+      "bio": "Architect who loves old bookstores, chaat debates, and spontaneous train trips.",
+      "avatarId": "sunset",
+      "interests": [
+        "Architecture",
+        "Old Bookstores",
+        "Cricket",
+        "Cooking"
+      ],
+      "privatePhotoUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22400%22%20height%3D%22480%22%20viewBox%3D%220%200%20400%20480%22%3E%0A%20%20%20%20%3Cdefs%3E%0A%20%20%20%20%20%20%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%0A%20%20%20%20%20%20%20%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23d97706%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%239333ea%22%2F%3E%0A%20%20%20%20%20%20%3C%2FlinearGradient%3E%0A%20%20%20%20%3C%2Fdefs%3E%0A%20%20%20%20%3Crect%20width%3D%22400%22%20height%3D%22480%22%20rx%3D%2228%22%20fill%3D%22url(%23g)%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22200%22%20cy%3D%22175%22%20r%3D%2276%22%20fill%3D%22%23fde68a%22%20opacity%3D%220.28%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22200%22%20cy%3D%22175%22%20r%3D%2256%22%20fill%3D%22%23ffffff%22%20opacity%3D%220.9%22%2F%3E%0A%20%20%20%20%3Cpath%20d%3D%22M92%20420%20C92%20315%2C%20308%20315%2C%20308%20420%20Z%22%20fill%3D%22%23ffffff%22%20opacity%3D%220.88%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22200%22%20y%3D%22196%22%20font-family%3D%22system-ui%2C%20sans-serif%22%20font-size%3D%2254%22%20font-weight%3D%22700%22%20fill%3D%22%23d97706%22%20text-anchor%3D%22middle%22%3ER%3C%2Ftext%3E%0A%20%20%20%20%3Crect%20x%3D%2228%22%20y%3D%22408%22%20width%3D%22344%22%20height%3D%2244%22%20rx%3D%2214%22%20fill%3D%22%230b0a10%22%20opacity%3D%220.55%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22200%22%20y%3D%22436%22%20font-family%3D%22system-ui%2C%20sans-serif%22%20font-size%3D%2216%22%20font-weight%3D%22600%22%20fill%3D%22%23ffffff%22%20text-anchor%3D%22middle%22%3ERohan%20%E2%80%A2%20Photo%20Unlocked%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "aiConsent": true,
+      "createdAt": "2026-12-27T13:38:40.760Z"
+    },
+    {
+      "id": "user_dev",
+      "displayName": "Dev",
+      "age": 26,
+      "gender": "non-binary",
+      "preferredGenders": [
+        "woman",
+        "man",
+        "non-binary"
+      ],
+      "minAge": 22,
+      "maxAge": 33,
+      "languages": [
+        "English",
+        "Malayalam",
+        "Kannada"
+      ],
+      "location": "Bengaluru",
+      "bio": "Synth musician & amateur astronomer. Always down for a 2am chai conversation.",
+      "avatarId": "vinyl",
+      "interests": [
+        "Synthesizers",
+        "Stargazing",
+        "Chai",
+        "Sci-Fi"
+      ],
+      "privatePhotoUrl": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22400%22%20height%3D%22480%22%20viewBox%3D%220%200%20400%20480%22%3E%0A%20%20%20%20%3Cdefs%3E%0A%20%20%20%20%20%20%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%0A%20%20%20%20%20%20%20%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23334155%22%2F%3E%0A%20%20%20%20%20%20%20%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23be123c%22%2F%3E%0A%20%20%20%20%20%20%3C%2FlinearGradient%3E%0A%20%20%20%20%3C%2Fdefs%3E%0A%20%20%20%20%3Crect%20width%3D%22400%22%20height%3D%22480%22%20rx%3D%2228%22%20fill%3D%22url(%23g)%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22200%22%20cy%3D%22175%22%20r%3D%2276%22%20fill%3D%22%23c4b5fd%22%20opacity%3D%220.28%22%2F%3E%0A%20%20%20%20%3Ccircle%20cx%3D%22200%22%20cy%3D%22175%22%20r%3D%2256%22%20fill%3D%22%23ffffff%22%20opacity%3D%220.9%22%2F%3E%0A%20%20%20%20%3Cpath%20d%3D%22M92%20420%20C92%20315%2C%20308%20315%2C%20308%20420%20Z%22%20fill%3D%22%23ffffff%22%20opacity%3D%220.88%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22200%22%20y%3D%22196%22%20font-family%3D%22system-ui%2C%20sans-serif%22%20font-size%3D%2254%22%20font-weight%3D%22700%22%20fill%3D%22%23334155%22%20text-anchor%3D%22middle%22%3ED%3C%2Ftext%3E%0A%20%20%20%20%3Crect%20x%3D%2228%22%20y%3D%22408%22%20width%3D%22344%22%20height%3D%2244%22%20rx%3D%2214%22%20fill%3D%22%230b0a10%22%20opacity%3D%220.55%22%2F%3E%0A%20%20%20%20%3Ctext%20x%3D%22200%22%20y%3D%22436%22%20font-family%3D%22system-ui%2C%20sans-serif%22%20font-size%3D%2216%22%20font-weight%3D%22600%22%20fill%3D%22%23ffffff%22%20text-anchor%3D%22middle%22%3EDev%20%E2%80%A2%20Photo%20Unlocked%3C%2Ftext%3E%0A%20%20%3C%2Fsvg%3E",
+      "aiConsent": true,
+      "createdAt": "2026-12-27T13:38:40.760Z"
+    }
+  ],
+  "recordings": [
+    {
+      "id": "rec_aarav_1",
+      "userId": "user_aarav",
+      "promptId": "intro_30s",
+      "promptTitle": "Introduce yourself in 30 seconds",
+      "accompanyingText": "Recorded after my second cup of filter coffee.",
+      "audioDataUrl": null,
+      "sampleSpeechText": "Hey! I'm Aarav from Bengaluru. I'm a product designer who can probably turn any casual dinner into a passionate debate about why 90s sci-fi movies had the best soundtracks. What's a random topic you could talk about for hours?",
+      "durationSec": 24,
+      "transcript": "Hey! I'm Aarav from Bengaluru. I'm a product designer who can probably turn any casual dinner into a passionate debate about why 90s sci-fi movies had the best soundtracks.",
+      "detectedLanguage": "English",
+      "tags": [
+        {
+          "name": "expressive",
+          "confidence": 0.92,
+          "category": "communication_style",
+          "enabled": true
+        },
+        {
+          "name": "humorous_delivery",
+          "confidence": 0.85,
+          "category": "delivery_style",
+          "enabled": true
+        },
+        {
+          "name": "conversational",
+          "confidence": 0.88,
+          "category": "conversational",
+          "enabled": true
+        }
+      ],
+      "speechMetrics": {
+        "speakingPace": "moderate",
+        "pitchRange": "medium",
+        "pitchVariation": "high",
+        "vocalEnergy": "high"
+      },
+      "feedback": [
+        "Great expressive pitch variation that keeps listeners engaged.",
+        "Ending with a question naturally invites a reply."
+      ],
+      "createdAt": "2026-12-27T13:38:40.760Z"
+    },
+    {
+      "id": "rec_meera_1",
+      "userId": "user_meera",
+      "promptId": "intro_30s",
+      "promptTitle": "Introduce yourself in 30 seconds",
+      "accompanyingText": "Mumbai rain in the background!",
+      "audioDataUrl": null,
+      "sampleSpeechText": "Hi, I'm Meera! I produce audio stories in Mumbai, which basically means I notice people's laughs before I notice anything else. My ideal Sunday involves monsoon rain, hot vada pav, and a story that makes me forget to check my phone.",
+      "durationSec": 28,
+      "transcript": "Hi, I'm Meera! I produce audio stories in Mumbai, which basically means I notice people's laughs before I notice anything else.",
+      "detectedLanguage": "English",
+      "tags": [
+        {
+          "name": "storyteller",
+          "confidence": 0.94,
+          "category": "communication_style",
+          "enabled": true
+        },
+        {
+          "name": "warm_delivery",
+          "confidence": 0.89,
+          "category": "delivery_style",
+          "enabled": true
+        },
+        {
+          "name": "expressive",
+          "confidence": 0.87,
+          "category": "communication_style",
+          "enabled": true
+        }
+      ],
+      "speechMetrics": {
+        "speakingPace": "moderate",
+        "pitchRange": "medium",
+        "pitchVariation": "high",
+        "vocalEnergy": "moderate"
+      },
+      "feedback": [
+        "Vivid storytelling imagery creates an immediate sense of warmth.",
+        "Natural pauses between ideas make your voice easy to connect with."
+      ],
+      "createdAt": "2026-12-27T13:38:40.760Z"
+    },
+    {
+      "id": "rec_meera_2",
+      "userId": "user_meera",
+      "promptId": "laugh",
+      "promptTitle": "What is something that makes you laugh?",
+      "accompanyingText": "My dad's voice notes.",
+      "audioDataUrl": null,
+      "sampleSpeechText": "Honestly, my dad trying to use voice-to-text in Marathi and sending me messages that make zero sense—like asking if I want 'potato helicopters' for dinner. Every single time it cracks me up.",
+      "durationSec": 19,
+      "transcript": "Honestly, my dad trying to use voice-to-text in Marathi and sending me messages that make zero sense.",
+      "detectedLanguage": "English",
+      "tags": [
+        {
+          "name": "humorous_delivery",
+          "confidence": 0.93,
+          "category": "delivery_style",
+          "enabled": true
+        },
+        {
+          "name": "animated",
+          "confidence": 0.84,
+          "category": "communication_style",
+          "enabled": true
+        }
+      ],
+      "speechMetrics": {
+        "speakingPace": "moderate",
+        "pitchRange": "medium",
+        "pitchVariation": "high",
+        "vocalEnergy": "high"
+      },
+      "feedback": [
+        "Playful anecdote with great comedic timing."
+      ],
+      "createdAt": "2026-12-27T13:38:40.760Z"
+    },
+    {
+      "id": "rec_ananya_1",
+      "userId": "user_ananya",
+      "promptId": "hours",
+      "promptTitle": "Tell us about something you could talk about for hours",
+      "accompanyingText": "Bioluminescent beaches!",
+      "audioDataUrl": null,
+      "sampleSpeechText": "Okay, hear me out: bioluminescent plankton! The first time I saw waves glowing electric blue at midnight, I forgot how to form complete sentences. I could literally nerd out about ocean ecosystems until sunrise.",
+      "durationSec": 22,
+      "transcript": "Okay, hear me out: bioluminescent plankton! The first time I saw waves glowing electric blue at midnight, I forgot how to form complete sentences.",
+      "detectedLanguage": "English",
+      "tags": [
+        {
+          "name": "speaks_passionately",
+          "confidence": 0.95,
+          "category": "delivery_style",
+          "enabled": true
+        },
+        {
+          "name": "expressive",
+          "confidence": 0.9,
+          "category": "communication_style",
+          "enabled": true
+        },
+        {
+          "name": "explanatory",
+          "confidence": 0.82,
+          "category": "communication_style",
+          "enabled": true
+        }
+      ],
+      "speechMetrics": {
+        "speakingPace": "brisk",
+        "pitchRange": "medium",
+        "pitchVariation": "high",
+        "vocalEnergy": "high"
+      },
+      "feedback": [
+        "Genuine enthusiasm shines through immediately."
+      ],
+      "createdAt": "2026-12-27T13:38:40.760Z"
+    },
+    {
+      "id": "rec_rohan_1",
+      "userId": "user_rohan",
+      "promptId": "weekend",
+      "promptTitle": "Describe your ideal weekend",
+      "accompanyingText": "Old Delhi mornings.",
+      "audioDataUrl": null,
+      "sampleSpeechText": "Ideal weekend? Waking up early in Delhi before the traffic starts, grabbing garam jalebi with a friend, spending two hours lost in an old bookstore, and cooking something experimental at night.",
+      "durationSec": 21,
+      "transcript": "Ideal weekend? Waking up early in Delhi before the traffic starts, grabbing garam jalebi with a friend, and spending two hours lost in an old bookstore.",
+      "detectedLanguage": "English",
+      "tags": [
+        {
+          "name": "calm",
+          "confidence": 0.88,
+          "category": "communication_style",
+          "enabled": true
+        },
+        {
+          "name": "thoughtful",
+          "confidence": 0.85,
+          "category": "communication_style",
+          "enabled": true
+        },
+        {
+          "name": "storyteller",
+          "confidence": 0.81,
+          "category": "conversational",
+          "enabled": true
+        }
+      ],
+      "speechMetrics": {
+        "speakingPace": "slow",
+        "pitchRange": "low",
+        "pitchVariation": "moderate",
+        "vocalEnergy": "calm"
+      },
+      "feedback": [
+        "Calm, grounded pacing creates a relaxed listening experience."
+      ],
+      "createdAt": "2026-12-27T13:38:40.760Z"
+    },
+    {
+      "id": "rec_dev_1",
+      "userId": "user_dev",
+      "promptId": "passionate",
+      "promptTitle": "Tell us about something you are passionate about",
+      "accompanyingText": "Analog synths & night skies.",
+      "audioDataUrl": null,
+      "sampleSpeechText": "I love building ambient soundscapes on old analog synthesizers. There's something magical about turning a dial and hearing a sound evolve in real time—almost like stargazing with your ears.",
+      "durationSec": 25,
+      "transcript": "I love building ambient soundscapes on old analog synthesizers. There's something magical about turning a dial and hearing a sound evolve in real time.",
+      "detectedLanguage": "English",
+      "tags": [
+        {
+          "name": "calm",
+          "confidence": 0.9,
+          "category": "communication_style",
+          "enabled": true
+        },
+        {
+          "name": "thoughtful",
+          "confidence": 0.89,
+          "category": "communication_style",
+          "enabled": true
+        },
+        {
+          "name": "speaks_passionately",
+          "confidence": 0.83,
+          "category": "delivery_style",
+          "enabled": true
+        }
+      ],
+      "speechMetrics": {
+        "speakingPace": "moderate",
+        "pitchRange": "medium",
+        "pitchVariation": "moderate",
+        "vocalEnergy": "calm"
+      },
+      "feedback": [
+        "Poetic metaphor makes your passion easy to visualize."
+      ],
+      "createdAt": "2026-12-27T13:38:40.760Z"
+    }
+  ],
+  "likes": [
+    {
+      "id": "like_1798378753690",
+      "senderId": "user_aarav",
+      "receiverId": "user_dev",
+      "action": "like",
+      "createdAt": "2026-12-27T13:39:13.690Z"
+    },
+    {
+      "id": "like_1798378787734",
+      "senderId": "user_aarav",
+      "receiverId": "user_ananya",
+      "action": "like",
+      "createdAt": "2026-12-27T13:39:47.734Z"
+    },
+    {
+      "id": "like_1798378800476",
+      "senderId": "user_aarav",
+      "receiverId": "user_meera",
+      "action": "like",
+      "createdAt": "2026-12-27T13:40:00.476Z"
+    },
+    {
+      "id": "like_1798378807998",
+      "senderId": "user_meera",
+      "receiverId": "user_aarav",
+      "action": "like",
+      "createdAt": "2026-12-27T13:40:07.997Z"
+    }
+  ],
+  "matches": [
+    {
+      "id": "match_1798378807998",
+      "userOneId": "user_meera",
+      "userTwoId": "user_aarav",
+      "status": "unlocked",
+      "createdAt": "2026-12-27T13:40:07.997Z"
+    }
+  ],
+  "questionExchanges": [
+    {
+      "id": "qe_1798378849294",
+      "matchId": "match_1798378807998",
+      "senderId": "user_meera",
+      "receiverId": "user_aarav",
+      "questionText": "What do you prefer, bike riding or cars?",
+      "questionAudioUrl": null,
+      "status": "answered",
+      "createdAt": "2026-12-27T13:40:49.294Z",
+      "answerText": "Bikes of course",
+      "answerAudioUrl": null
+    },
+    {
+      "id": "qe_1798378864171",
+      "matchId": "match_1798378807998",
+      "senderId": "user_aarav",
+      "receiverId": "user_meera",
+      "questionText": "What is something you wish more people understood about you?",
+      "questionAudioUrl": null,
+      "status": "answered",
+      "createdAt": "2026-12-27T13:41:04.171Z",
+      "answerText": "That I have attachment issues",
+      "answerAudioUrl": null
+    }
+  ],
+  "messages": [
+    {
+      "id": "msg_1798378908445",
+      "matchId": "match_1798378807998",
+      "senderId": "user_meera",
+      "messageType": "text",
+      "textContent": "Hi! I love Bikes too",
+      "audioDataUrl": null,
+      "createdAt": "2026-12-27T13:41:48.445Z"
+    }
+  ],
+  "meetingInterests": [
+    {
+      "matchId": "match_1798378807998",
+      "userId": "user_aarav",
+      "interested": true,
+      "updatedAt": "2026-12-27T14:10:59.506Z"
+    },
+    {
+      "matchId": "match_1798378807998",
+      "userId": "user_meera",
+      "interested": true,
+      "updatedAt": "2026-12-27T14:11:07.620Z"
+    }
+  ],
+  "recommendationEvents": [
+    {
+      "id": "ev_1798378753690",
+      "userId": "user_aarav",
+      "targetUserId": "user_dev",
+      "eventType": "like",
+      "tags": [
+        "calm",
+        "thoughtful",
+        "speaks_passionately"
+      ],
+      "createdAt": "2026-12-27T13:39:13.690Z"
+    },
+    {
+      "id": "ev_1798378787734",
+      "userId": "user_aarav",
+      "targetUserId": "user_ananya",
+      "eventType": "like",
+      "tags": [
+        "speaks_passionately",
+        "expressive",
+        "explanatory"
+      ],
+      "createdAt": "2026-12-27T13:39:47.734Z"
+    },
+    {
+      "id": "ev_1798378800476",
+      "userId": "user_aarav",
+      "targetUserId": "user_meera",
+      "eventType": "like",
+      "tags": [
+        "storyteller",
+        "warm_delivery",
+        "expressive",
+        "humorous_delivery",
+        "animated"
+      ],
+      "createdAt": "2026-12-27T13:40:00.476Z"
+    },
+    {
+      "id": "ev_1798378807998",
+      "userId": "user_meera",
+      "targetUserId": "user_aarav",
+      "eventType": "like",
+      "tags": [
+        "expressive",
+        "humorous_delivery",
+        "conversational"
+      ],
+      "createdAt": "2026-12-27T13:40:07.997Z"
+    },
+    {
+      "id": "ev_1798380659507_tcmn",
+      "userId": "user_aarav",
+      "targetUserId": "user_meera",
+      "eventType": "meet_interest",
+      "tags": [
+        "storyteller",
+        "warm_delivery",
+        "expressive",
+        "humorous_delivery",
+        "animated"
+      ],
+      "createdAt": "2026-12-27T14:10:59.507Z"
+    },
+    {
+      "id": "ev_1798380667620_gv9w",
+      "userId": "user_meera",
+      "targetUserId": "user_aarav",
+      "eventType": "meet_interest",
+      "tags": [
+        "expressive",
+        "humorous_delivery",
+        "conversational"
+      ],
+      "createdAt": "2026-12-27T14:11:07.620Z"
+    }
+  ]
+}
