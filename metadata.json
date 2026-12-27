@@ -1,0 +1,10 @@
+{
+  "name": "Remix Choi Milo",
+  "description": "Hear the person. Know the soul. Reveal the face. An audio-first, pen-pal-inspired dating experience.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

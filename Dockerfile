@@ -1,29 +1,19 @@
-FROM node:22-alpine AS builder
-
+FROM node:22-alpine
 WORKDIR /app
 
-COPY package*.json ./
-RUN npm ci
+COPY package.json ./
+RUN npm install
 
 COPY . .
 RUN npm run build
 
-FROM node:22-alpine AS runner
-
-WORKDIR /app
-
 ENV NODE_ENV=production
-ENV HOSTNAME=0.0.0.0
+ENV PORT=3000
 
-RUN addgroup -S nodejs && adduser -S nextjs -G nodejs
+RUN addgroup -S nodejs && adduser -S appuser -G nodejs && \
+    mkdir -p /app/data && chown -R appuser:nodejs /app/data
 
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
-
-RUN mkdir -p /app/.data && chown nextjs:nodejs /app/.data
-
-USER nextjs
-
+USER appuser
 EXPOSE 3000
 
-CMD ["node", "server.js"]
+CMD ["npm", "run", "start"]
