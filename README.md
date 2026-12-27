@@ -1,42 +1,51 @@
-# Choi Milo — Audio-First Dating App (Sarvam AI Hackathon MVP)
+# Choi Milo
 
-> **Hear the person before you see the person.**
+*Hear the person. Know the soul. Reveal the face.*
 
-Choi Milo is an audio-first dating application where users connect through voice recordings, storytelling, humor, and communication style rather than profile photographs. Photos remain hidden until **both** matched users independently tap **"I'd like to meet you"**.
+Choi Milo is an audio-first, pen-pal-inspired dating prototype designed around the vintage correspondence club aesthetic (Warm Ivory `#EEE8DA`, Dark Chocolate `#49362D`, Muted Mocha `#806B58`, Sage Moss `#89917B`, Muted Rose `#A66F70`, and Deep Charcoal `#30312E`).
 
-## Quickstart
+## Note on workspace audit
+This workspace started from a fresh React 19 + Vite + Express starter template (without a pre-cloned copy of `https://github.com/arvindh-ar/Choi-Milo` or prior `README.md` / `PLAN.md`). The supplied visual reference image (`public/assets/aistudio/image_749c1be4.png`) was used directly as the design system specification to build the complete full-stack prototype.
 
+## Implemented features
+- **Light & dark correspondence themes**: Warm Ivory reading room (light) and Deep Charcoal (dark) with subtle SVG paper grain, `Fraunces` editorial serif, `DM Sans` body copy, and `IBM Plex Mono` tabular numerals.
+- **Custom 2D SVG illustrations**: Six scalloped medallion avatars (`kitty`, `bunny`, `black-cat`, `planet`, `bow`, `silhouette`), wax-sealed envelopes, botanical dividers, and Red Card illustration—zero external image URLs.
+- **Onboarding & accounts**: Welcome screen, real email/password signup & login (`scrypt` salted password hashing + signed `HttpOnly` session cookies), 18+ age gate, explicit preferences, private photo upload, AI voice-processing consent, and clearly labelled **Demo Mode**.
+- **Two unified discovery experiences**:
+  - **The Letters**: Explainable weighted compatibility recommendations with hard eligibility filters (18+, mutual age/gender preferences, blocks, suspensions) and transparent subscore breakdowns.
+  - **The Gallery**: Touch/mouse drag-gesture swipe deck with always-accessible Pass, Save, Full Card, and Like controls.
+  - Both share the exact same server-side like/matching engine and prevent duplicate matches while tracking `originSources`.
+- **Voice Studio**: Real `MediaRecorder` microphone recording, live Web Audio `AnalyserNode` waveform visualization, pause/resume/stop, 10–60s guide, preview playback, genuine acoustic measurement (duration, RMS energy, silence ratio, waveform peaks), editable/toggleable descriptive tags, and modular server-side **Sarvam AI** speech analysis (returns a clear configuration error when `SARVAM_API_KEY` is missing—never fabricates results).
+- **Profile Q&A**: Curated prompts, custom questions, written and/or voice answers, and per-answer discovery visibility toggles.
+- **Mutual match & Question Exchange**: Illustrated match celebration modal and server-enforced messaging lock requiring both users to ask one question and submit both answers before chat unlocks.
+- **Letters Messaging**: Text messages, voice notes with waveform scrubbing, timestamps, block, and report controls.
+- **Mutual Photo Reveal (`"I'd like to meet you."`)**: Server-enforced privacy gate—neither photo URL is exposed in discovery or pre-consent responses; independent withdrawal allowed before mutual reveal.
+- **Connection Chronicle**: Private milestone timeline (`Introduced`, `Matched`, `Questions exchanged`, `Conversation unlocked`, `Photos revealed`, `Chose to continue`, `Chose to date`, `Connection ended`) with non-punitive ending controls.
+- **Trust, Reporting & Red Card Policy**: Private report submission with message references and screenshot attachments, status lifecycle (`submitted` → `under_review` → `action_taken` / `rejected` / `appealed`), appeal workflow, and moderator review queue clarifying that pattern signals are never proof of misconduct.
+
+## Environment variables
+Defined in `.env.example`:
+- `SARVAM_API_KEY` *(optional)*: Server-side key for Sarvam AI speech-to-text & language detection. Never exposed to the browser.
+- `SESSION_SECRET` *(optional)*: Secret for signing session cookies; falls back to a random in-memory secret per server boot when unset.
+
+## Commands
 ```bash
-npm install
-npm run dev
+npm run dev     # Start full-stack Express + Vite server on port 3000
+npm run build   # Build frontend production bundle into dist/
+npm run start   # Run Express server
+npm run lint    # TypeScript type check (tsc --noEmit)
+npm test        # Run automated domain rule tests (node:test)
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+## Demo mode instructions
+1. On the welcome screen, click **Enter Demo Mode**.
+2. Choose **Aanya** (`demo-aanya`). Seeded demo data includes:
+   - **Rohan** has already liked Aanya via *The Letters*—liking Rohan creates an immediate mutual match.
+   - An unlocked sample match with **Meera** demonstrates messaging, voice playback, Connection Chronicle, and single-sided photo reveal waiting on Aanya's consent.
+3. Use the **Demo Persona Switcher** in the sidebar (or mobile header) to switch between Aanya, Rohan, Meera, Kabir, Tara, Dev, and **Club Steward (Mod Demo)**.
+4. Demo audio clips are deterministic harmonic WAV placeholders clearly labelled *Demo audio sample* so every player works offline.
 
-### Required: Configure Sarvam AI API Key
-Create a `.env.local` file (see `.env.example`):
-
-```env
-SARVAM_API_KEY=your_sarvam_api_key_here
-```
-
-`SARVAM_API_KEY` is required for Voice Studio analysis: **Saaras v3** (`saaras:v3`) transcribes and detects the spoken language of uploaded audio, and **Sarvam 105B** (`sarvam-105b`) generates observable communication-style tags and speaking feedback.
-
-## Hackathon Demo Flow (1-Screen Two-Sided Walkthrough)
-
-Use the **Demo Persona** switcher in the top bar to demonstrate both sides of the experience live:
-
-1. **Discover (as Aarav):** Listen to **Meera's** voice clips and AI-generated communication tags (`storyteller`, `humorous_delivery`), then click **Like Voice**.
-2. **Mutual Match (switch to Meera):** Switch the persona dropdown to **Meera**, listen to **Aarav**, and click **Like Voice** → triggers a **Mutual Match**.
-3. **Mutual Question Unlock:** In **Matches**, Meera picks a question for Aarav. Switch to **Aarav**, pick a question for Meera, and answer Meera's question. Switch back to **Meera** and answer Aarav's question → **Conversation Unlocked**.
-4. **Chat & Progressive Photo Reveal:** Exchange messages, then have Aarav click **"I'd like to meet you"** (photo stays hidden!). Switch to **Meera** and click **"I'd like to meet you"** → **Photos unlock for both users!**
-5. **Voice Studio:** Record a real microphone clip (or enter a transcript hint) to test live AI communication-style tagging and speech confidence feedback.
-
-## Project Structure
-
-- [PLAN.md](./PLAN.md) — Comprehensive Product & Engineering Planning Document
-- `src/lib/types.ts` — Core domain types & privacy-safe DTOs
-- `src/lib/store.ts` — JSON-persisted store (`.data/db.json`) with seeded personas
-- `src/lib/voiceAnalysis.ts` — Compulsory Sarvam AI integration (`saaras:v3` STT + `sarvam-105b` tagging)
-- `src/app/api/*` — REST API endpoints for discovery, recordings, likes, matches, questions, messages, and meeting consent
-- `src/components/*` — AudioPlayer, VoiceRecorder, DiscoveryView, MatchesView, ProfileView
+## Known prototype limitations
+- Persistence uses an atomic server-side JSON store (`data/store.json`) and local filesystem directories (`data/audio/`, `data/photos/`, `data/evidence/`), ideal for local hackathon prototypes rather than multi-instance production hosting.
+- Real-time message updates refresh on navigation/action rather than via WebSockets.
+- Sarvam AI live transcription requires setting `SARVAM_API_KEY` in the server environment.

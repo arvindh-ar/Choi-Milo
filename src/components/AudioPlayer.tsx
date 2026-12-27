@@ -1,194 +1,253 @@
-"use client";
-
-import React, { useEffect, useRef, useState } from "react";
-import { Pause, Play, RotateCcw, Volume2 } from "lucide-react";
+import React, { useEffect, useRef, useState } from 'react';
+import { Pause, Play } from 'lucide-react';
+import { formatDuration } from '../lib/audio.ts';
 
 interface AudioPlayerProps {
-  audioDataUrl?: string | null;
+  src: string;
   sampleSpeechText?: string;
-  durationSec: number;
+  peaks?: number[];
+  durationSec?: number;
+  compact?: boolean;
+  tone?: 'ivory' | 'sage';
   label?: string;
-  onComplete?: () => void;
-  onReplay?: () => void;
+  onPlayEvent?: () => void;
+  onCompleteEvent?: () => void;
 }
 
-const WAVE_HEIGHTS = [
-  38, 65, 90, 52, 78, 95, 44, 70, 88, 60, 48, 82, 92, 55, 74, 86, 40, 68, 90, 50,
-  76, 62, 84, 46,
+const DEFAULT_PEAKS = [
+  0.22, 0.35, 0.58, 0.42, 0.78, 0.64, 0.38, 0.9, 0.72, 0.5, 0.44, 0.82,
+  0.92, 0.61, 0.32, 0.48, 0.75, 0.55, 0.88, 0.68, 0.4, 0.62, 0.85, 0.52,
+  0.34, 0.65, 0.79, 0.46, 0.71, 0.36, 0.54, 0.41, 0.28, 0.32, 0.22, 0.18,
 ];
 
-export default function AudioPlayer({
-  audioDataUrl,
+export function AudioPlayer({
+  src,
   sampleSpeechText,
+  peaks,
   durationSec,
+  compact = false,
+  tone = 'ivory',
   label,
-  onComplete,
-  onReplay,
+  onPlayEvent,
+  onCompleteEvent,
 }: AudioPlayerProps) {
-  const [playing, setPlaying] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [hasCompletedOnce, setHasCompletedOnce] = useState(false);
-
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const ttsTimerRef = useRef<number | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [totalDuration, setTotalDuration] = useState(durationSec || 0);
+  const [loadError, setLoadError] = useState(false);
+  const firedPlayRef = useRef(false);
+  const firedCompleteRef = useRef(false);
 
-  const stopPlayback = () => {
-    setPlaying(false);
-    if (audioRef.current) {
-      audioRef.current.pause();
+  const bars = peaks && peaks.length >= 12 ? peaks.slice(0, 38) : DEFAULT_PEAKS;
+
+  const stopTts = () => {
+    if (ttsTimerRef.current) {
+      window.clearInterval(ttsTimerRef.current);
+      ttsTimerRef.current = null;
     }
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
-    }
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
     }
   };
 
   useEffect(() => {
-    return () => {
-      stopPlayback();
-    };
-  }, []);
+    stopTts();
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setLoadError(false);
+    setTotalDuration(durationSec || 0);
+    firedPlayRef.current = false;
+    firedCompleteRef.current = false;
+    return () => stopTts();
+  }, [src, durationSec]);
 
-  const handleTogglePlay = () => {
-    if (playing) {
-      stopPlayback();
-      return;
+  const progress = totalDuration > 0 ? Math.min(1, currentTime / totalDuration) : 0;
+
+  const playTtsFallback = () => {
+    if (!sampleSpeechText || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return false;
     }
-
-    if (hasCompletedOnce && onReplay) {
-      onReplay();
+    stopTts();
+    const fallbackDuration = Math.max(4, totalDuration || Math.min(14, Math.ceil(sampleSpeechText.split(/\s+/).length / 2.2)));
+    setTotalDuration(fallbackDuration);
+    setCurrentTime(0);
+    setIsPlaying(true);
+    if (!firedPlayRef.current) {
+      firedPlayRef.current = true;
+      onPlayEvent?.();
     }
-
-    setPlaying(true);
-
-    // 1. Real recorded audio blob
-    if (audioDataUrl) {
-      if (!audioRef.current) {
-        audioRef.current = new Audio(audioDataUrl);
-        audioRef.current.onended = () => {
-          setPlaying(false);
-          setProgress(100);
-          setHasCompletedOnce(true);
-          onComplete?.();
-        };
-        audioRef.current.ontimeupdate = () => {
-          if (audioRef.current && audioRef.current.duration) {
-            setProgress(
-              Math.min(
-                100,
-                (audioRef.current.currentTime / audioRef.current.duration) * 100
-              )
-            );
-          }
-        };
-      }
-      audioRef.current.currentTime = 0;
-      audioRef.current.play().catch(() => {
-        setPlaying(false);
-      });
-      return;
-    }
-
-    // 2. Seeded demo profile: Web Speech API + simulated progress
-    setProgress(0);
-    const totalMs = Math.max(4000, Math.min(durationSec * 1000, 14000));
     const startTime = Date.now();
-
-    if (
-      sampleSpeechText &&
-      typeof window !== "undefined" &&
-      "speechSynthesis" in window
-    ) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(sampleSpeechText);
-      utterance.rate = 1.02;
-      utterance.onend = () => {
-        stopPlayback();
-        setProgress(100);
-        setHasCompletedOnce(true);
-        onComplete?.();
-      };
-      window.speechSynthesis.speak(utterance);
-    }
-
-    timerRef.current = setInterval(() => {
-      const elapsed = Date.now() - startTime;
-      const pct = Math.min(100, (elapsed / totalMs) * 100);
-      setProgress(pct);
-      if (pct >= 100) {
-        stopPlayback();
-        setHasCompletedOnce(true);
-        onComplete?.();
+    const utterance = new SpeechSynthesisUtterance(sampleSpeechText);
+    utterance.rate = 1.02;
+    utterance.onend = () => {
+      stopTts();
+      setIsPlaying(false);
+      setCurrentTime(0);
+      if (!firedCompleteRef.current) {
+        firedCompleteRef.current = true;
+        onCompleteEvent?.();
       }
-    }, 120);
+    };
+    utterance.onerror = () => {
+      stopTts();
+      setIsPlaying(false);
+    };
+    window.speechSynthesis.speak(utterance);
+    ttsTimerRef.current = window.setInterval(() => {
+      const elapsed = (Date.now() - startTime) / 1000;
+      setCurrentTime(Math.min(fallbackDuration, elapsed));
+      if (elapsed >= fallbackDuration) {
+        stopTts();
+        setIsPlaying(false);
+        setCurrentTime(0);
+        if (!firedCompleteRef.current) {
+          firedCompleteRef.current = true;
+          onCompleteEvent?.();
+        }
+      }
+    }, 150);
+    return true;
   };
 
-  const handleRestart = () => {
-    stopPlayback();
-    setProgress(0);
-    setTimeout(() => handleTogglePlay(), 40);
+  const togglePlay = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const el = audioRef.current;
+    if (isPlaying) {
+      el?.pause();
+      stopTts();
+      setIsPlaying(false);
+      return;
+    }
+    if (loadError || !src) {
+      if (!playTtsFallback()) {
+        setLoadError(true);
+      }
+      return;
+    }
+    if (!el) return;
+    try {
+      await el.play();
+      setIsPlaying(true);
+      if (!firedPlayRef.current) {
+        firedPlayRef.current = true;
+        onPlayEvent?.();
+      }
+    } catch {
+      if (!playTtsFallback()) {
+        setLoadError(true);
+      }
+    }
   };
+
+  const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const el = audioRef.current;
+    if (!el || !totalDuration || loadError) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    el.currentTime = ratio * totalDuration;
+    setCurrentTime(el.currentTime);
+  };
+
+  const surfaceClass =
+    tone === 'sage'
+      ? 'bg-black/6 border-[var(--border-subtle)] dark:bg-white/8'
+      : 'bg-[var(--bg-well)]/90 border-[var(--border-subtle)]';
+
+  const canUseTtsFallback = Boolean(
+    sampleSpeechText && typeof window !== 'undefined' && 'speechSynthesis' in window
+  );
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5 backdrop-blur-sm">
-      {label && (
-        <div className="mb-2 flex items-center justify-between text-xs text-violet-200/80">
-          <span className="flex items-center gap-1.5 font-medium">
-            <Volume2 className="h-3.5 w-3.5 text-violet-400" />
-            {label}
-          </span>
-          <span className="tabular-nums text-white/50">{durationSec}s</span>
-        </div>
-      )}
+    <div
+      className={`flex w-full min-w-0 items-center gap-2.5 sm:gap-3 rounded-full border ${surfaceClass} ${
+        compact ? 'px-2 py-1.5 sm:px-2.5 sm:py-1.5' : 'px-2.5 py-2 sm:px-3 sm:py-2'
+      }`}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <audio
+        ref={audioRef}
+        src={src}
+        preload="metadata"
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) setTotalDuration(d);
+        }}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onEnded={() => {
+          setIsPlaying(false);
+          setCurrentTime(0);
+          if (!firedCompleteRef.current) {
+            firedCompleteRef.current = true;
+            onCompleteEvent?.();
+          }
+        }}
+        onError={() => setLoadError(true)}
+      />
 
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={handleTogglePlay}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-fuchsia-500 text-white shadow-lg shadow-violet-500/25 transition hover:scale-105 active:scale-95"
-          aria-label={playing ? "Pause voice clip" : "Play voice clip"}
+      <button
+        type="button"
+        onClick={togglePlay}
+        disabled={loadError && !canUseTtsFallback}
+        aria-label={isPlaying ? 'Pause audio' : label || 'Play audio'}
+        className="flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full bg-[#684637] text-[#FAF0E6] shadow-xs transition-transform hover:scale-[1.04] active:scale-[0.97] disabled:opacity-45 cursor-pointer"
+      >
+        {isPlaying ? (
+          <Pause className="h-3.5 w-3.5 fill-current" />
+        ) : (
+          <Play className="h-3.5 w-3.5 translate-x-0.5 fill-current" />
+        )}
+      </button>
+
+      <div className="min-w-0 flex-1">
+        <div
+          role="slider"
+          aria-label="Audio playback progress"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(totalDuration)}
+          aria-valuenow={Math.round(currentTime)}
+          tabIndex={0}
+          onClick={handleSeek}
+          onKeyDown={(e) => {
+            const el = audioRef.current;
+            if (!el || !totalDuration || loadError) return;
+            if (e.key === 'ArrowRight') {
+              el.currentTime = Math.min(totalDuration, el.currentTime + 3);
+            } else if (e.key === 'ArrowLeft') {
+              el.currentTime = Math.max(0, el.currentTime - 3);
+            }
+          }}
+          className="flex h-6 sm:h-7 cursor-pointer items-center gap-[2px]"
         >
-          {playing ? (
-            <Pause className="h-5 w-5 fill-current" />
-          ) : (
-            <Play className="ml-0.5 h-5 w-5 fill-current" />
-          )}
-        </button>
-
-        {/* Waveform */}
-        <div className="flex flex-1 items-center gap-1 overflow-hidden py-1">
-          {WAVE_HEIGHTS.map((h, idx) => {
-            const barPct = ((idx + 1) / WAVE_HEIGHTS.length) * 100;
-            const active = barPct <= progress;
+          {bars.map((peak, idx) => {
+            const barRatio = idx / bars.length;
+            const active = barRatio <= progress && (isPlaying || currentTime > 0);
+            const heightPct = Math.max(16, Math.round(peak * 94));
             return (
-              <div
+              <span
                 key={idx}
-                className={`w-1.5 flex-1 rounded-full transition-colors ${
+                style={{ height: `${heightPct}%` }}
+                className={`w-[2px] flex-1 max-w-[3px] rounded-full transition-colors ${
                   active
-                    ? "bg-gradient-to-t from-violet-400 to-fuchsia-400"
-                    : "bg-white/15"
-                } ${playing ? "animate-wave-bar" : ""}`}
-                style={{
-                  height: `${Math.max(10, Math.round((h / 100) * 32))}px`,
-                  animationDelay: `${idx * 45}ms`,
-                }}
+                    ? 'bg-[#A96B63]'
+                    : 'bg-[#6F5346]/55 dark:bg-[#DAC4B2]/45'
+                }`}
               />
             );
           })}
         </div>
-
-        <button
-          type="button"
-          onClick={handleRestart}
-          className="rounded-lg p-2 text-white/50 transition hover:bg-white/10 hover:text-white"
-          title="Replay clip"
-        >
-          <RotateCcw className="h-4 w-4" />
-        </button>
+        {loadError && !canUseTtsFallback && (
+          <p className="mt-0.5 text-[11px] text-[var(--accent-rose)]">Audio unavailable to play.</p>
+        )}
       </div>
+
+      <span className="shrink-0 pr-1.5 font-mono text-[10px] sm:text-[11px] tabular-nums text-[var(--text-secondary)]">
+        {currentTime > 0 || isPlaying
+          ? `${formatDuration(currentTime)} / ${formatDuration(totalDuration)}`
+          : formatDuration(totalDuration)}
+      </span>
     </div>
   );
 }
