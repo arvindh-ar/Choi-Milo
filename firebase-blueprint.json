@@ -1,0 +1,256 @@
+{
+  "entities": {
+    "UserAuthProfile": {
+      "title": "UserAuthProfile",
+      "description": "Private authentication and account preference record owned strictly by the signed-in Firebase user (PII isolated).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "phoneNumber": { "type": "string", "maxLength": 24 },
+        "emailVerified": { "type": "boolean" },
+        "phoneVerified": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["user"] },
+        "authProviders": { "type": "array", "description": "Bounded <=6 linked Firebase provider IDs." },
+        "aiVoiceConsent": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "emailVerified", "phoneVerified", "role", "createdAt", "updatedAt"]
+    },
+    "UserBlockRecord": {
+      "title": "UserBlockRecord",
+      "description": "Subcollection entry recording a user blocked by the owner without bloating arrays.",
+      "type": "object",
+      "properties": {
+        "blockedUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockedUserId", "createdAt"]
+    },
+    "PublicDiscoveryProfile": {
+      "title": "PublicDiscoveryProfile",
+      "description": "Public-safe discovery projection stripped of email, phone, and private photo paths.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 60 },
+        "age": { "type": "integer", "minimum": 18, "maximum": 120 },
+        "gender": { "type": "string", "enum": ["woman", "man", "non-binary", "other"] },
+        "locationCity": { "type": "string", "maxLength": 80 },
+        "showLocationInDiscovery": { "type": "boolean" },
+        "languages": { "type": "array", "description": "Bounded <=14 languages." },
+        "intentions": { "type": "array", "description": "Bounded <=4 intentions." },
+        "interests": { "type": "array", "description": "Bounded <=16 interests." },
+        "bio": { "type": "string", "maxLength": 600 },
+        "avatarId": { "type": "string", "enum": ["kitty", "bunny", "black-cat", "planet", "bow", "silhouette"] },
+        "hasPrivatePhoto": { "type": "boolean" },
+        "communicationTags": { "type": "array", "description": "Bounded <=12 tags." },
+        "questionsToAsk": { "type": "array", "description": "Bounded <=5 questions." },
+        "genderPreferences": { "type": "array", "description": "Bounded <=4 gender prefs." },
+        "minAgePref": { "type": "integer", "minimum": 18, "maximum": 99 },
+        "maxAgePref": { "type": "integer", "minimum": 18, "maximum": 99 },
+        "profileCompletion": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "moderationStatus": { "type": "string", "enum": ["active", "warned", "restricted", "suspended_temp", "suspended_perm"] },
+        "isDemo": { "type": "boolean" },
+        "introClipUrl": { "type": "string", "maxLength": 300 },
+        "introClipPrompt": { "type": "string", "maxLength": 180 },
+        "introClipDurationSec": { "type": "number" },
+        "introClipTranscript": { "type": "string", "maxLength": 600 },
+        "featuredAnswerQuestion": { "type": "string", "maxLength": 200 },
+        "featuredAnswerText": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "age", "gender", "showLocationInDiscovery", "languages", "intentions", "interests", "bio", "avatarId", "hasPrivatePhoto", "profileCompletion", "moderationStatus", "isDemo", "createdAt", "updatedAt"]
+    },
+    "VoiceClipMeta": {
+      "title": "VoiceClipMeta",
+      "description": "Metadata for a user voice recording (no binary/base64 audio stored in Firestore).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["intro", "question-answer", "prompt"] },
+        "promptText": { "type": "string", "maxLength": 200 },
+        "audioUrl": { "type": "string", "maxLength": 300 },
+        "transcript": { "type": "string", "maxLength": 1500 },
+        "accompanyingText": { "type": "string", "maxLength": 500 },
+        "detectedLanguage": { "type": "string", "maxLength": 40 },
+        "speakingRateWpm": { "type": "number" },
+        "durationSec": { "type": "number" },
+        "analysisSource": { "type": "string", "enum": ["none", "sarvam", "demo-sample"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "kind", "promptText", "audioUrl", "analysisSource", "createdAt", "updatedAt"]
+    },
+    "ProfileAnswerRecord": {
+      "title": "ProfileAnswerRecord",
+      "description": "Written/voice-paired answer displayed on a member's correspondence card.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "questionId": { "type": "string", "maxLength": 128 },
+        "questionText": { "type": "string", "maxLength": 240 },
+        "writtenAnswer": { "type": "string", "maxLength": 1000 },
+        "voiceRecordingId": { "type": "string", "maxLength": 128 },
+        "visibleInDiscovery": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "questionId", "questionText", "writtenAnswer", "visibleInDiscovery", "updatedAt"]
+    },
+    "SwipeRecord": {
+      "title": "SwipeRecord",
+      "description": "Idempotent discovery action keyed by {fromUserId}__{toUserId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 260 },
+        "fromUserId": { "type": "string", "maxLength": 128 },
+        "toUserId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "enum": ["like", "pass", "save"] },
+        "source": { "type": "string", "enum": ["letters", "gallery"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fromUserId", "toUserId", "action", "source", "createdAt", "updatedAt"]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Mutual match keyed deterministically by sorted {userAId}__{userBId}. Requires reciprocal likes verified in Security Rules.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 260 },
+        "userAId": { "type": "string", "maxLength": 128 },
+        "userBId": { "type": "string", "maxLength": 128 },
+        "participantIds": { "type": "array", "description": "Exact 2-element sorted pair [userAId, userBId]." },
+        "originSources": { "type": "array", "description": "Up to 2 discovery sources." },
+        "questionExchange": { "type": "object" },
+        "meetingInterest": { "type": "object" },
+        "stage": { "type": "string", "enum": ["intro", "chat", "reveal", "continue", "date", "ended"] },
+        "lastMessageText": { "type": "string", "maxLength": 240 },
+        "lastMessageSenderId": { "type": "string", "maxLength": 128 },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "closedAt": { "type": "string", "format": "date-time" },
+        "closedByUserId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userAId", "userBId", "participantIds", "originSources", "questionExchange", "meetingInterest", "stage", "createdAt", "updatedAt"]
+    },
+    "MessageRecord": {
+      "title": "MessageRecord",
+      "description": "Real-time text or voice letter inside a match subcollection; gated by mutual Q&A unlock.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "matchId": { "type": "string", "maxLength": 260 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["text", "voice"] },
+        "text": { "type": "string", "maxLength": 2000 },
+        "voiceRecordingId": { "type": "string", "maxLength": 128 },
+        "voiceAudioUrl": { "type": "string", "maxLength": 300 },
+        "voiceDurationSec": { "type": "number" },
+        "waveformPeaks": { "type": "array", "description": "Bounded <=64 normalized waveform peaks." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "matchId", "senderId", "kind", "text", "createdAt"]
+    },
+    "MilestoneRecord": {
+      "title": "MilestoneRecord",
+      "description": "Connection Chronicle timeline event inside a match subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "matchId": { "type": "string", "maxLength": 260 },
+        "type": { "type": "string", "enum": ["introduced", "matched", "questions_exchanged", "conversation_unlocked", "photos_revealed", "chose_continue", "chose_date", "connection_ended"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "matchId", "type", "title", "createdAt"]
+    },
+    "SafetyReport": {
+      "title": "SafetyReport",
+      "description": "Private moderation report readable only by reporter and trusted admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "reporterId": { "type": "string", "maxLength": 128 },
+        "reportedUserId": { "type": "string", "maxLength": 128 },
+        "matchId": { "type": "string", "maxLength": 260 },
+        "category": { "type": "string", "enum": ["harassment", "threats", "impersonation", "deceptive_behaviour", "unwanted_contact", "repeated_misuse", "other"] },
+        "description": { "type": "string", "maxLength": 2000 },
+        "evidenceNote": { "type": "string", "maxLength": 600 },
+        "messageIds": { "type": "array", "description": "Bounded <=20 referenced message IDs." },
+        "status": { "type": "string", "enum": ["submitted", "under_review", "action_taken", "rejected", "appealed"] },
+        "appealText": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterId", "reportedUserId", "category", "description", "status", "createdAt", "updatedAt"]
+    },
+    "PresenceRecord": {
+      "title": "PresenceRecord",
+      "description": "Lightweight online presence indicator updated only on session/visibility transitions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "online": { "type": "boolean" },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "online", "lastActiveAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAuthProfile" },
+      "description": "Owner-only private auth record containing PII."
+    },
+    "/users/{userId}/blocks/{blockedUserId}": {
+      "schema": { "$ref": "#/entities/UserBlockRecord" },
+      "description": "Owner-only scalable blocklist subcollection."
+    },
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicDiscoveryProfile" },
+      "description": "Public-safe discovery profiles with no PII; queried with limit + cursor pagination."
+    },
+    "/profiles/{userId}/voiceClips/{clipId}": {
+      "schema": { "$ref": "#/entities/VoiceClipMeta" },
+      "description": "Voice clip metadata referencing external audio URLs."
+    },
+    "/profiles/{userId}/answers/{answerId}": {
+      "schema": { "$ref": "#/entities/ProfileAnswerRecord" },
+      "description": "Profile Q&A cards shown in discovery."
+    },
+    "/swipes/{swipeId}": {
+      "schema": { "$ref": "#/entities/SwipeRecord" },
+      "description": "Idempotent swipe actions keyed by {fromUserId}__{toUserId}."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Mutual matches keyed deterministically by sorted {userAId}__{userBId}."
+    },
+    "/matches/{matchId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/MessageRecord" },
+      "description": "Real-time chat letters subcollection gated by mutual Q&A unlock."
+    },
+    "/matches/{matchId}/milestones/{milestoneId}": {
+      "schema": { "$ref": "#/entities/MilestoneRecord" },
+      "description": "Connection Chronicle timeline subcollection."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/SafetyReport" },
+      "description": "Private safety reports restricted to reporter and trusted admins."
+    },
+    "/presence/{userId}": {
+      "schema": { "$ref": "#/entities/PresenceRecord" },
+      "description": "Lightweight online presence (single-doc get only, list forbidden)."
+    },
+    "/admins/{userId}": {
+      "description": "Trusted moderator lookup docs (server-managed; client writes strictly denied)."
+    }
+  }
+}

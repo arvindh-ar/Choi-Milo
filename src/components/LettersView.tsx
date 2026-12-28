@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Ban,
@@ -8,12 +8,15 @@ import {
   Flag,
   Flower2,
   Heart,
+  Languages,
   Lock,
   MessageCircle,
   Mic,
   Send,
   ShieldAlert,
+  Sparkles,
   Unlock,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {
@@ -24,6 +27,20 @@ import type {
 } from '../../shared/types.ts';
 import { CURATED_PROMPTS, CURATED_QUESTIONS } from '../../shared/types.ts';
 import { api, type SelfUser } from '../lib/api.ts';
+import {
+  blockUserFs,
+  getActiveUid,
+  isFirestoreActive,
+  sendRealtimeMessageFs,
+  submitMatchAnswerFs,
+  submitMatchQuestionFs,
+  submitReportFs,
+  subscribeToMatchMessages,
+  subscribeToMatchMilestones,
+  subscribeToPartnerPresence,
+  updateChronicleStageFs,
+  updateMutualRevealFs,
+} from '../lib/firestoreService.ts';
 import { AudioPlayer } from './AudioPlayer.tsx';
 import {
   ChronicleSprig,
@@ -97,14 +114,37 @@ export function LettersView({
   const [reportEvidenceNote, setReportEvidenceNote] = useState('');
   const [selectedMessageIds, setSelectedMessageIds] = useState<string[]>([]);
   const [mobileShowThread, setMobileShowThread] = useState<boolean>(Boolean(selectedMatchId));
+  const [partnerOnline, setPartnerOnline] = useState(false);
+  const [liveMilestones, setLiveMilestones] = useState<MatchSummaryView['milestones'] | null>(null);
+  const [suggestingQuestion, setSuggestingQuestion] = useState(false);
+  const [translations, setTranslations] = useState<Record<string, string>>({});
+  const [translatingId, setTranslatingId] = useState<string | null>(null);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
+  const useFs = isFirestoreActive(user);
+  const currentSenderId = useFs ? getActiveUid() || user.id : user.id;
   const effectiveId = selectedMatchId || matches[0]?.match.id || null;
 
   useEffect(() => {
     if (selectedMatchId) setMobileShowThread(true);
   }, [selectedMatchId]);
 
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length]);
+
+  // Keep activeMatch synced with live matches list when using Firestore
+  useEffect(() => {
+    if (!useFs || !effectiveId) return;
+    const found = matches.find((m) => m.match.id === effectiveId) || null;
+    if (found) {
+      setActiveMatch(liveMilestones ? { ...found, milestones: liveMilestones } : found);
+    }
+  }, [useFs, effectiveId, matches, liveMilestones]);
+
   const refreshThread = async (matchId: string) => {
+    if (useFs) return;
     setLoadingThread(true);
     try {
       const res = await api.getMessages(matchId);
@@ -119,18 +159,102 @@ export function LettersView({
   };
 
   useEffect(() => {
-    if (effectiveId) {
-      refreshThread(effectiveId);
-    } else {
+    if (!effectiveId) {
       setActiveMatch(null);
       setMessages([]);
+      setPartnerOnline(false);
+      setLiveMilestones(null);
+      return;
+    }
+
+    if (useFs) {
+      setLoadingThread(true);
+      const found = matches.find((m) => m.match.id === effectiveId) || null;
+      if (found) setActiveMatch(found);
+
+      const unsubMsgs = subscribeToMatchMessages(
+        effectiveId,
+        (liveMsgs) => {
+          setMessages(liveMsgs);
+          setLoadingThread(false);
+        },
+        () => setLoadingThread(false)
+      );
+      const unsubMs = subscribeToMatchMilestones(effectiveId, (ms) => {
+        setLiveMilestones(ms);
+      });
+      const partnerId = found?.partner.id;
+      const unsubPresence = partnerId
+        ? subscribeToPartnerPresence(partnerId, (online) => setPartnerOnline(online))
+        : () => undefined;
+
+      return () => {
+        unsubMsgs();
+        unsubMs();
+        unsubPresence();
+      };
+    } else {
+      refreshThread(effectiveId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveId, user.id]);
+  }, [effectiveId, user.id, useFs]);
 
   const syncMatch = (updated: MatchSummaryView) => {
     setActiveMatch(updated);
     onMatchesChange(matches.map((m) => (m.match.id === updated.match.id ? updated : m)));
+  };
+
+  const handleSuggestQuestion = async () => {
+    if (!activeMatch) return;
+    setSuggestingQuestion(true);
+    try {
+      const sharedInterests = user.interests.filter((i) =>
+        activeMatch.partner.interests.some((pi) => pi.toLowerCase() === i.toLowerCase())
+      );
+      const sharedLanguages = user.languages.filter((l) =>
+        activeMatch.partner.languages.some((pl) => pl.toLowerCase() === l.toLowerCase())
+      );
+      const res = await api.suggestIcebreaker({
+        sharedInterests,
+        sharedLanguages,
+        partnerBio: activeMatch.partner.bio,
+      });
+      setQuestionDraft(res.question);
+      onNotice('Suggested with Sarvam 105B.', 'success');
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Sarvam icebreaker unavailable.', 'error');
+    } finally {
+      setSuggestingQuestion(false);
+    }
+  };
+
+  const handleTranslateMessage = async (msg: Message) => {
+    if (!msg.text || translatingId === msg.id) return;
+    setTranslatingId(msg.id);
+    try {
+      const targetLang = user.languages[0] || 'English';
+      const res = await api.translateText(msg.text, targetLang);
+      setTranslations((prev) => ({ ...prev, [msg.id]: res.translatedText }));
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Sarvam translation unavailable.', 'error');
+    } finally {
+      setTranslatingId(null);
+    }
+  };
+
+  const handleSpeakMessage = async (msg: Message) => {
+    if (!msg.text || speakingId === msg.id) return;
+    setSpeakingId(msg.id);
+    try {
+      const res = await api.synthesizeSpeech(msg.text, user.languages[0] || 'English');
+      const audio = new Audio(res.audioDataUrl);
+      audio.onended = () => setSpeakingId(null);
+      audio.onerror = () => setSpeakingId(null);
+      await audio.play();
+    } catch (err) {
+      setSpeakingId(null);
+      onNotice(err instanceof Error ? err.message : 'Sarvam voice playback unavailable.', 'error');
+    }
   };
 
   const handleSubmitQuestion = async (e: React.FormEvent) => {
@@ -138,8 +262,13 @@ export function LettersView({
     if (!activeMatch) return;
     setSubmittingExchange(true);
     try {
-      const res = await api.submitQuestion(activeMatch.match.id, questionDraft);
-      syncMatch(res.match);
+      if (useFs) {
+        await api.moderateText(questionDraft, 'match question');
+        await submitMatchQuestionFs(activeMatch.match.id, questionDraft);
+      } else {
+        const res = await api.submitQuestion(activeMatch.match.id, questionDraft);
+        syncMatch(res.match);
+      }
       onNotice('Question sent to your match.', 'success');
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not send question.', 'error');
@@ -153,18 +282,36 @@ export function LettersView({
     if (!activeMatch) return;
     setSubmittingExchange(true);
     try {
-      const res = await api.submitAnswer(activeMatch.match.id, {
-        text: answerText,
-        voiceRecordingId: answerVoiceId || undefined,
-      });
-      syncMatch(res.match);
-      setAnswerText('');
-      setAnswerVoiceId('');
-      if (res.match.exchangeStatus === 'unlocked') {
-        onNotice('Both answers received — your conversation is now unlocked!', 'success');
-        await refreshThread(res.match.match.id);
+      if (useFs) {
+        if (answerText.trim()) {
+          await api.moderateText(answerText, 'match answer');
+        }
+        const res = await submitMatchAnswerFs(activeMatch.match.id, {
+          text: answerText,
+          voiceRecordingId: answerVoiceId || undefined,
+        });
+        setAnswerText('');
+        setAnswerVoiceId('');
+        onNotice(
+          res.unlocked
+            ? 'Both answers received — your conversation is now unlocked!'
+            : 'Your answer has been saved. Waiting on their answer to unlock chat.',
+          res.unlocked ? 'success' : 'info'
+        );
       } else {
-        onNotice('Your answer has been saved. Waiting on their answer to unlock chat.', 'info');
+        const res = await api.submitAnswer(activeMatch.match.id, {
+          text: answerText,
+          voiceRecordingId: answerVoiceId || undefined,
+        });
+        syncMatch(res.match);
+        setAnswerText('');
+        setAnswerVoiceId('');
+        if (res.match.exchangeStatus === 'unlocked') {
+          onNotice('Both answers received — your conversation is now unlocked!', 'success');
+          await refreshThread(res.match.match.id);
+        } else {
+          onNotice('Your answer has been saved. Waiting on their answer to unlock chat.', 'info');
+        }
       }
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not submit answer.', 'error');
@@ -178,11 +325,19 @@ export function LettersView({
     if (!activeMatch || !composerText.trim() || sending) return;
     setSending(true);
     try {
-      const res = await api.sendMessage(activeMatch.match.id, {
-        kind: 'text',
-        text: composerText,
-      });
-      setMessages((prev) => [...prev, res.message]);
+      if (useFs) {
+        await api.moderateText(composerText, 'chat message');
+        await sendRealtimeMessageFs(activeMatch.match.id, {
+          kind: 'text',
+          text: composerText,
+        });
+      } else {
+        const res = await api.sendMessage(activeMatch.match.id, {
+          kind: 'text',
+          text: composerText,
+        });
+        setMessages((prev) => [...prev, res.message]);
+      }
       setComposerText('');
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Message could not be sent.', 'error');
@@ -196,12 +351,23 @@ export function LettersView({
     setSending(true);
     try {
       const rec = myRecordings.find((r) => r.id === selectedVoiceNoteId);
-      const res = await api.sendMessage(activeMatch.match.id, {
-        kind: 'voice',
-        text: rec?.accompanyingText || rec?.promptText || 'Voice note',
-        voiceRecordingId: selectedVoiceNoteId,
-      });
-      setMessages((prev) => [...prev, res.message]);
+      if (useFs) {
+        await sendRealtimeMessageFs(activeMatch.match.id, {
+          kind: 'voice',
+          text: rec?.accompanyingText || rec?.promptText || 'Voice note',
+          voiceRecordingId: selectedVoiceNoteId,
+          voiceAudioUrl: rec?.audioUrl,
+          voiceDurationSec: rec?.measured?.durationSec,
+          waveformPeaks: rec?.measured?.waveformPeaks,
+        });
+      } else {
+        const res = await api.sendMessage(activeMatch.match.id, {
+          kind: 'voice',
+          text: rec?.accompanyingText || rec?.promptText || 'Voice note',
+          voiceRecordingId: selectedVoiceNoteId,
+        });
+        setMessages((prev) => [...prev, res.message]);
+      }
       setSelectedVoiceNoteId('');
       setShowVoicePicker(false);
     } catch (err) {
@@ -214,10 +380,17 @@ export function LettersView({
   const handleMeetInterest = async (consent: boolean) => {
     if (!activeMatch) return;
     try {
-      const res = await api.setMeetInterest(activeMatch.match.id, consent);
-      syncMatch(res.match);
+      let revealed = false;
+      if (useFs) {
+        const res = await updateMutualRevealFs(activeMatch.match.id, consent);
+        revealed = res.photosRevealed;
+      } else {
+        const res = await api.setMeetInterest(activeMatch.match.id, consent);
+        syncMatch(res.match);
+        revealed = res.match.match.meetingInterest.photosRevealed;
+      }
       setShowRevealModal(false);
-      if (res.match.match.meetingInterest.photosRevealed) {
+      if (revealed) {
         onNotice('Both of you consented — photographs are now revealed.', 'success');
       } else if (consent) {
         onNotice('Your interest is recorded privately. Photos stay sealed until mutual consent.', 'info');
@@ -232,8 +405,12 @@ export function LettersView({
   const handleChronicleUpdate = async (stage: 'continue' | 'date' | 'ended') => {
     if (!activeMatch) return;
     try {
-      const res = await api.updateChronicle(activeMatch.match.id, stage);
-      syncMatch(res.match);
+      if (useFs) {
+        await updateChronicleStageFs(activeMatch.match.id, stage);
+      } else {
+        const res = await api.updateChronicle(activeMatch.match.id, stage);
+        syncMatch(res.match);
+      }
       onNotice(
         stage === 'ended'
           ? 'Connection ended privately without penalty.'
@@ -248,7 +425,11 @@ export function LettersView({
   const handleBlock = async () => {
     if (!activeMatch) return;
     try {
-      await api.blockUser(activeMatch.partner.id);
+      if (useFs) {
+        await blockUserFs(activeMatch.partner.id);
+      } else {
+        await api.blockUser(activeMatch.partner.id);
+      }
       onNotice(`Blocked ${activeMatch.partner.displayName}. They can no longer contact you.`, 'info');
       onMatchesChange(matches.filter((m) => m.match.id !== activeMatch.match.id));
       onSelectMatch(null);
@@ -261,14 +442,25 @@ export function LettersView({
     e.preventDefault();
     if (!activeMatch) return;
     try {
-      await api.submitReport({
-        reportedUserId: activeMatch.partner.id,
-        matchId: activeMatch.match.id,
-        category: reportCategory,
-        description: reportDesc,
-        messageIds: selectedMessageIds,
-        evidenceNote: reportEvidenceNote,
-      });
+      if (useFs) {
+        await submitReportFs({
+          reportedUserId: activeMatch.partner.id,
+          matchId: activeMatch.match.id,
+          category: reportCategory,
+          description: reportDesc,
+          messageIds: selectedMessageIds,
+          evidenceNote: reportEvidenceNote,
+        });
+      } else {
+        await api.submitReport({
+          reportedUserId: activeMatch.partner.id,
+          matchId: activeMatch.match.id,
+          category: reportCategory,
+          description: reportDesc,
+          messageIds: selectedMessageIds,
+          evidenceNote: reportEvidenceNote,
+        });
+      }
       setShowReportModal(false);
       setReportDesc('');
       setReportEvidenceNote('');
@@ -385,13 +577,22 @@ export function LettersView({
                       </button>
                       <VintageAvatar avatarId={activeMatch.partner.avatarId} size={42} label={activeMatch.partner.displayName} />
                       <div className="min-w-0">
-                        <h2 className="truncate font-serif text-base sm:text-lg font-medium">
-                          {activeMatch.partner.displayName}, {activeMatch.partner.age}
+                        <h2 className="flex items-center gap-1.5 truncate font-serif text-base sm:text-lg font-medium">
+                          <span>{activeMatch.partner.displayName}, {activeMatch.partner.age}</span>
+                          {partnerOnline && (
+                            <span
+                              title="Active now"
+                              aria-label="Active now"
+                              className="inline-block h-2 w-2 shrink-0 rounded-full bg-[#6C7058]"
+                            />
+                          )}
                         </h2>
                         <p className="truncate text-[11px] sm:text-xs text-[var(--text-muted)]">
                           {activeMatch.match.closedAt
                             ? 'Connection closed'
-                            : EXCHANGE_STATUS_LABELS[activeMatch.exchangeStatus]}
+                            : partnerOnline
+                              ? `Active · ${EXCHANGE_STATUS_LABELS[activeMatch.exchangeStatus]}`
+                              : EXCHANGE_STATUS_LABELS[activeMatch.exchangeStatus]}
                         </p>
                       </div>
                     </div>
@@ -665,13 +866,24 @@ export function LettersView({
                           placeholder="Write your own thoughtful question…"
                           className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3.5 py-2.5 text-sm"
                         />
-                        <button
-                          type="submit"
-                          disabled={submittingExchange}
-                          className="rounded-full bg-[#684637] px-5 py-2 text-xs font-medium text-[#FBF1E6] cursor-pointer"
-                        >
-                          Send question
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="submit"
+                            disabled={submittingExchange}
+                            className="rounded-full bg-[#684637] px-5 py-2 text-xs font-medium text-[#FBF1E6] cursor-pointer"
+                          >
+                            Send question
+                          </button>
+                          <button
+                            type="button"
+                            disabled={suggestingQuestion}
+                            onClick={handleSuggestQuestion}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-well)] disabled:opacity-50 cursor-pointer"
+                          >
+                            <Sparkles className="h-3 w-3 text-[#A96B63]" />
+                            <span>{suggestingQuestion ? 'Thinking…' : 'Suggest with Sarvam'}</span>
+                          </button>
+                        </div>
                       </form>
                     ) : (
                       <div className="stationery-inset rounded-2xl p-4 text-sm">
@@ -746,7 +958,7 @@ export function LettersView({
                       )}
 
                       {messages.map((msg) => {
-                        const mine = msg.senderId === user.id;
+                        const mine = msg.senderId === currentSenderId;
                         return (
                           <div
                             key={msg.id}
@@ -771,13 +983,45 @@ export function LettersView({
                                 />
                               )}
                               {msg.text && <p className="leading-relaxed">{msg.text}</p>}
+                              {translations[msg.id] && (
+                                <p className="border-t border-current/15 pt-1.5 text-xs italic opacity-90">
+                                  {translations[msg.id]}
+                                </p>
+                              )}
                             </div>
-                            <p className="mt-1 px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
-                              {formatTime(msg.createdAt)}
-                            </p>
+                            <div className="mt-1 flex items-center gap-2 px-1">
+                              <p className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
+                                {formatTime(msg.createdAt)}
+                              </p>
+                              {!mine && msg.text && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={translatingId === msg.id}
+                                    onClick={() => handleTranslateMessage(msg)}
+                                    title="Translate with Sarvam AI"
+                                    className="inline-flex items-center gap-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                  >
+                                    <Languages className="h-3 w-3" />
+                                    <span>{translatingId === msg.id ? '…' : 'Translate'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={speakingId === msg.id}
+                                    onClick={() => handleSpeakMessage(msg)}
+                                    title="Play with Sarvam voice"
+                                    className="inline-flex items-center gap-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                  >
+                                    <Volume2 className="h-3 w-3" />
+                                    <span>{speakingId === msg.id ? 'Playing' : 'Listen'}</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </div>
                         );
                       })}
+                      <div ref={messagesEndRef} />
                     </div>
 
                     {/* Composer — Exact Phone 6 rounded blush-ivory capsule bar */}

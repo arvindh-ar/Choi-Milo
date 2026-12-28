@@ -1,0 +1,51 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+
+export interface VerifiedFirebaseToken {
+  uid: string;
+  email?: string;
+  emailVerified: boolean;
+  phoneNumber?: string;
+  name?: string;
+  signInProvider?: string;
+}
+
+function getProjectId(): string | null {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+    if (!raw.projectId || raw.projectId === 'remixed-project-id') return null;
+    return raw.projectId;
+  } catch {
+    return null;
+  }
+}
+
+function ensureAdminApp() {
+  const projectId = getProjectId();
+  if (!projectId) {
+    throw new Error('Firebase project configuration is missing or incomplete.');
+  }
+  return getApps().length ? getApp() : initializeApp({ projectId });
+}
+
+/**
+ * Verifies a Firebase client ID token without requiring IAM permissions
+ * (compatible with Google-hosted Starter Tier projects per admin-sdk guidelines).
+ * Does NOT call checkRevoked=true, getUser(), or Firestore Admin APIs.
+ */
+export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseToken> {
+  const app = ensureAdminApp();
+  const decoded = await getAuth(app).verifyIdToken(idToken);
+  return {
+    uid: decoded.uid,
+    email: decoded.email,
+    emailVerified: Boolean(decoded.email_verified),
+    phoneNumber: decoded.phone_number,
+    name: typeof decoded.name === 'string' ? decoded.name : undefined,
+    signInProvider: decoded.firebase?.sign_in_provider,
+  };
+}

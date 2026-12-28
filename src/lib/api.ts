@@ -24,6 +24,11 @@ import type {
 export interface SelfUser {
   id: string;
   email: string;
+  firebaseUid?: string;
+  phoneNumber?: string;
+  emailVerified?: boolean;
+  phoneVerified?: boolean;
+  authProviders?: string[];
   isDemo: boolean;
   role: 'user' | 'moderator';
   displayName: string;
@@ -139,6 +144,18 @@ export const api = {
     request<{ user: SelfUser }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
+    }),
+
+  loginFirebase: (payload: Record<string, unknown>) =>
+    request<{ user: SelfUser; isNewUser: boolean }>('/api/auth/firebase', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  syncFirebaseVerification: (idToken: string) =>
+    request<{ user: SelfUser }>('/api/me/verify-firebase', {
+      method: 'POST',
+      body: JSON.stringify({ idToken }),
     }),
 
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
@@ -317,4 +334,42 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+
+  moderateText: (text: string, context?: string) =>
+    request<{ safe: boolean; model: string }>('/api/sarvam/moderate', {
+      method: 'POST',
+      body: JSON.stringify({ text, context }),
+    }),
+
+  translateText: (text: string, targetLanguage: string, sourceLanguage?: string) =>
+    request<{ translatedText: string; targetLanguageCode: string; model: string }>(
+      '/api/sarvam/translate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ text, targetLanguage, sourceLanguage }),
+      }
+    ),
+
+  synthesizeSpeech: (text: string, targetLanguage?: string) =>
+    request<{ audioDataUrl: string; model: string }>('/api/sarvam/tts', {
+      method: 'POST',
+      body: JSON.stringify({ text, targetLanguage }),
+    }),
+
+  suggestIcebreaker: (payload: {
+    sharedInterests?: string[];
+    sharedLanguages?: string[];
+    partnerBio?: string;
+  }) =>
+    request<{ question: string; model: string }>('/api/sarvam/icebreaker', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  polishBio: (payload: { bio: string; interests?: string[]; languages?: string[] }) =>
+    request<{ bio: string; model: string }>('/api/sarvam/polish-bio', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
+

@@ -12,6 +12,12 @@ import {
   type SelfUser,
   type UserReportItem,
 } from '../lib/api.ts';
+import {
+  appealReportFs,
+  isFirestoreActive,
+  submitReportFs,
+  subscribeToMyReportsFs,
+} from '../lib/firestoreService.ts';
 import { blobToDataUrl } from '../lib/audio.ts';
 import { NightFloralFooter, OutlineHeart, RedCardIllustration } from './Illustrations.tsx';
 
@@ -69,14 +75,20 @@ export function SafetyPanel({ user, demoPersonas, onSwitchDemo, onNotice }: Safe
     }
   };
 
+  const useFs = isFirestoreActive(user);
+
   useEffect(() => {
+    if (useFs) {
+      const unsub = subscribeToMyReportsFs((liveReports) => setMyReports(liveReports));
+      return () => unsub();
+    }
     loadMine();
     if (user.role === 'moderator') {
       loadModQueue();
       setTab('moderation');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user.id, user.role]);
+  }, [user.id, user.role, useFs]);
 
   const handleEvidenceFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -93,17 +105,26 @@ export function SafetyPanel({ user, demoPersonas, onSwitchDemo, onNotice }: Safe
     e.preventDefault();
     setSubmitting(true);
     try {
-      await api.submitReport({
-        reportedUserId,
-        category,
-        description,
-        evidenceNote,
-        evidenceDataUrl,
-      });
+      if (useFs) {
+        await submitReportFs({
+          reportedUserId,
+          category,
+          description,
+          evidenceNote,
+        });
+      } else {
+        await api.submitReport({
+          reportedUserId,
+          category,
+          description,
+          evidenceNote,
+          evidenceDataUrl,
+        });
+        await loadMine();
+      }
       setDescription('');
       setEvidenceNote('');
       setEvidenceDataUrl(undefined);
-      await loadMine();
       setTab('mine');
       onNotice('Report submitted privately for human review.', 'success');
     } catch (err) {
@@ -116,8 +137,12 @@ export function SafetyPanel({ user, demoPersonas, onSwitchDemo, onNotice }: Safe
   const handleAppeal = async (reportId: string) => {
     const text = (appealDrafts[reportId] || '').trim();
     try {
-      await api.appealReport(reportId, text);
-      await loadMine();
+      if (useFs) {
+        await appealReportFs(reportId, text);
+      } else {
+        await api.appealReport(reportId, text);
+        await loadMine();
+      }
       onNotice('Appeal submitted.', 'success');
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not submit appeal.', 'error');

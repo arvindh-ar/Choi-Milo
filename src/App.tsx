@@ -6,6 +6,7 @@ import {
   Mail,
   Mic,
   Moon,
+  Settings,
   Shield,
   Sun,
   User as UserIcon,
@@ -27,9 +28,18 @@ import { MatchModal } from './components/MatchModal.tsx';
 import { OnboardingView } from './components/OnboardingView.tsx';
 import { ProfileView } from './components/ProfileView.tsx';
 import { SafetyPanel } from './components/SafetyPanel.tsx';
+import { SettingsView } from './components/SettingsView.tsx';
 import { VoiceStudioView } from './components/VoiceStudioView.tsx';
+import { auth, signOut as firebaseSignOut, testConnection } from './lib/firebase.ts';
+import {
+  fetchSavedProfiles,
+  isFirestoreActive,
+  setPresenceStatus,
+  subscribeToMatches,
+  syncPublicProfile,
+} from './lib/firestoreService.ts';
 
-type NavTab = 'home' | 'discover' | 'letters' | 'voice' | 'profile' | 'safety';
+type NavTab = 'home' | 'discover' | 'letters' | 'voice' | 'profile' | 'settings' | 'safety';
 
 export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -56,6 +66,14 @@ export default function App() {
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
   const [celebrationMatch, setCelebrationMatch] = useState<MatchSummaryView | null>(null);
   const [notice, setNotice] = useState<{ msg: string; tone: 'info' | 'error' | 'success' } | null>(null);
+  const [resetOobCode, setResetOobCode] = useState<string | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('mode') === 'resetPassword' ? params.get('oobCode') : null;
+    } catch {
+      return null;
+    }
+  });
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -96,9 +114,42 @@ export default function App() {
   };
 
   useEffect(() => {
+    testConnection().catch(() => undefined);
     loadUserWorkspace();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Real-time Firestore subscriptions & lightweight presence for verified Firebase users
+  useEffect(() => {
+    if (!user || !isFirestoreActive(user)) return;
+
+    syncPublicProfile(user, myRecordings, myAnswers).catch(() => undefined);
+    fetchSavedProfiles()
+      .then((profs) => setSavedProfiles(profs))
+      .catch(() => undefined);
+
+    const unsubMatches = subscribeToMatches(
+      (liveMatches) => setMatches(liveMatches),
+      () => undefined
+    );
+
+    setPresenceStatus(true).catch(() => undefined);
+    const onVisibility = () => {
+      setPresenceStatus(document.visibilityState === 'visible').catch(() => undefined);
+    };
+    const onUnload = () => {
+      setPresenceStatus(false).catch(() => undefined);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('beforeunload', onUnload);
+
+    return () => {
+      unsubMatches();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, user?.firebaseUid, user?.isDemo]);
 
   const handleAuthenticated = async (signedInUser: SelfUser) => {
     setUser(signedInUser);
@@ -119,7 +170,13 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await api.logout().catch(() => undefined);
+    if (user && isFirestoreActive(user)) {
+      await setPresenceStatus(false).catch(() => undefined);
+    }
+    await Promise.all([
+      firebaseSignOut(auth).catch(() => undefined),
+      api.logout().catch(() => undefined),
+    ]);
     setUser(null);
     setMatches([]);
     setSavedProfiles([]);
@@ -143,11 +200,20 @@ export default function App() {
     );
   }
 
-  if (!user) {
+  if (!user || resetOobCode) {
     return (
       <OnboardingView
         demoPersonas={demoPersonas}
         darkMode={darkMode}
+        initialResetOobCode={resetOobCode}
+        onClearResetCode={() => {
+          setResetOobCode(null);
+          try {
+            window.history.replaceState({}, document.title, window.location.pathname);
+          } catch {
+            // ignore history error
+          }
+        }}
         onToggleTheme={() => setDarkMode((d) => !d)}
         onAuthenticated={handleAuthenticated}
       />
@@ -214,6 +280,20 @@ export default function App() {
                 </button>
               );
             })}
+            <button
+              type="button"
+              title="Settings"
+              aria-label="Settings"
+              onClick={() => setActiveTab('settings')}
+              className={`flex w-full items-center justify-center lg:justify-start gap-3 rounded-2xl px-2.5 lg:px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer min-h-[44px] ${
+                activeTab === 'settings'
+                  ? 'bg-[#4E372D] text-[#FBF1E6]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-well)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Settings className="h-[18px] w-[18px]" />
+              <span className="hidden whitespace-nowrap lg:inline">Settings</span>
+            </button>
             <button
               type="button"
               title="Safety"
@@ -320,6 +400,18 @@ export default function App() {
             )}
             <button
               type="button"
+              onClick={() => setActiveTab('settings')}
+              aria-label="Settings"
+              className={`flex h-9 w-9 items-center justify-center rounded-full md:hidden cursor-pointer ${
+                activeTab === 'settings'
+                  ? 'bg-[#A96B63]/15 text-[#A96B63]'
+                  : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('safety')}
               aria-label="Safety and moderation"
               className={`flex h-9 w-9 items-center justify-center rounded-full md:hidden cursor-pointer ${
@@ -386,12 +478,18 @@ export default function App() {
 
           {activeTab === 'discover' && (
             <DiscoverView
+              user={user}
               mode={discoveryMode}
               onModeChange={setDiscoveryMode}
               onMatchCreated={handleMatchCreated}
               onSavedChanged={async () => {
-                const res = await api.getSaved().catch(() => ({ profiles: [] }));
-                setSavedProfiles(res.profiles);
+                if (isFirestoreActive(user)) {
+                  const profs = await fetchSavedProfiles().catch(() => []);
+                  setSavedProfiles(profs);
+                } else {
+                  const res = await api.getSaved().catch(() => ({ profiles: [] }));
+                  setSavedProfiles(res.profiles);
+                }
               }}
               onNotice={showNotice}
             />
@@ -430,6 +528,19 @@ export default function App() {
               onAnswersChange={setMyAnswers}
               onQuestionsChange={setQuestions}
               onOpenSafety={() => setActiveTab('safety')}
+              onNotice={showNotice}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              user={user}
+              darkMode={darkMode}
+              onToggleTheme={() => setDarkMode((d) => !d)}
+              onUserChange={setUser}
+              onGoProfile={() => setActiveTab('profile')}
+              onGoSafety={() => setActiveTab('safety')}
+              onLogout={handleLogout}
               onNotice={showNotice}
             />
           )}

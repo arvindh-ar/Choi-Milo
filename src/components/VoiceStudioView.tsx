@@ -3,6 +3,12 @@ import { AlertCircle, Check, Headphones, Mic, Pause, Play, Plus, Sparkles, Squar
 import type { ProfileQuestion, VoiceMeasuredFeatures, VoiceRecording, VoiceTag } from '../../shared/types.ts';
 import { RECORDING_PROMPTS } from '../../shared/types.ts';
 import { api, ApiError, type SelfUser } from '../lib/api.ts';
+import {
+  isFirestoreActive,
+  removeVoiceClipMetadata,
+  syncPublicProfile,
+  syncVoiceClipMetadata,
+} from '../lib/firestoreService.ts';
 import { blobToDataUrl, formatDuration, measureAudioBlob } from '../lib/audio.ts';
 import { AudioPlayer } from './AudioPlayer.tsx';
 import { BotanicalCorner } from './Illustrations.tsx';
@@ -202,10 +208,15 @@ export function VoiceStudioView({
         accompanyingText,
         measured,
       });
-      onRecordingsChange([res.recording, ...recordings]);
+      const nextRecs = [res.recording, ...recordings];
+      onRecordingsChange(nextRecs);
+      if (isFirestoreActive(user)) {
+        syncVoiceClipMetadata(res.recording).catch(() => undefined);
+        syncPublicProfile(user, nextRecs).catch(() => undefined);
+      }
       handleDiscard();
       setAccompanyingText('');
-      onNotice('Recording saved to your profile.', 'success');
+      onNotice('Recording verified and analyzed with Sarvam AI.', 'success');
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not save recording.', 'error');
     } finally {
@@ -219,7 +230,12 @@ export function VoiceStudioView({
     try {
       const hint = transcriptHints[recId]?.trim();
       const res = await api.analyzeRecording(recId, hint);
-      onRecordingsChange(recordings.map((r) => (r.id === recId ? res.recording : r)));
+      const nextRecs = recordings.map((r) => (r.id === recId ? res.recording : r));
+      onRecordingsChange(nextRecs);
+      if (isFirestoreActive(user)) {
+        syncVoiceClipMetadata(res.recording).catch(() => undefined);
+        syncPublicProfile(user, nextRecs).catch(() => undefined);
+      }
       onNotice(
         `Analysis complete${res.sourceModel ? ` (${res.sourceModel})` : ''}. Review or edit your descriptive tags below.`,
         'success'
@@ -236,7 +252,12 @@ export function VoiceStudioView({
   const updateRecTags = async (rec: VoiceRecording, nextTags: VoiceTag[]) => {
     try {
       const res = await api.updateRecording(rec.id, { tags: nextTags });
-      onRecordingsChange(recordings.map((r) => (r.id === rec.id ? res.recording : r)));
+      const nextRecs = recordings.map((r) => (r.id === rec.id ? res.recording : r));
+      onRecordingsChange(nextRecs);
+      if (isFirestoreActive(user)) {
+        syncVoiceClipMetadata(res.recording).catch(() => undefined);
+        syncPublicProfile(user, nextRecs).catch(() => undefined);
+      }
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not update tags.', 'error');
     }
@@ -245,7 +266,12 @@ export function VoiceStudioView({
   const handleDeleteRec = async (id: string) => {
     try {
       await api.deleteRecording(id);
-      onRecordingsChange(recordings.filter((r) => r.id !== id));
+      const nextRecs = recordings.filter((r) => r.id !== id);
+      onRecordingsChange(nextRecs);
+      if (isFirestoreActive(user)) {
+        removeVoiceClipMetadata(id).catch(() => undefined);
+        syncPublicProfile(user, nextRecs).catch(() => undefined);
+      }
       onNotice('Recording deleted.', 'info');
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not delete recording.', 'error');
@@ -263,12 +289,24 @@ export function VoiceStudioView({
           </p>
         </div>
         <div className="shrink-0 text-xs text-[var(--text-muted)]">
-          Sarvam AI:{' '}
+          Sarvam AI (required):{' '}
           <span className={sarvamConfigured ? 'font-medium text-[var(--accent-sage)]' : 'font-medium text-[var(--accent-rose)]'}>
-            {sarvamConfigured ? 'Configured on server' : 'Not configured (SARVAM_API_KEY missing)'}
+            {sarvamConfigured ? 'Active on server' : 'Setup required (SARVAM_API_KEY missing)'}
           </span>
         </div>
       </div>
+
+      {!sarvamConfigured && (
+        <div role="alert" className="flex items-start gap-3 rounded-2xl border border-[#A96B63]/45 bg-[#A96B63]/10 p-4 text-xs sm:text-sm">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#A96B63]" />
+          <div>
+            <p className="font-medium">Sarvam AI is mandatory on Choi Milo</p>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              Every voice recording must be transcribed by Sarvam Saaras v3, moderated by Sarvam Prism, and tagged by Sarvam 105B. Add <code className="font-mono">SARVAM_API_KEY</code> in server environment secrets before saving recordings.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Recorder Card — Exact replica of Phone 3 */}
       <section className="paper-card relative overflow-hidden rounded-[2rem] p-5 sm:p-8 lg:p-10">
@@ -454,7 +492,7 @@ export function VoiceStudioView({
                     className="flex items-center gap-1.5 rounded-full bg-[#684637] px-5 py-2 text-xs font-medium text-[#FBF1E6] disabled:opacity-50 cursor-pointer"
                   >
                     <Check className="h-3.5 w-3.5" />
-                    <span>{saving ? 'Saving…' : 'Save to profile'}</span>
+                    <span>{saving ? 'Analyzing with Sarvam…' : 'Verify & save'}</span>
                   </button>
                 </div>
               </div>

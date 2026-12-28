@@ -100,6 +100,11 @@ export interface User {
   id: string;
   email: string;
   passwordHash?: string;
+  firebaseUid?: string;
+  phoneNumber?: string;
+  emailVerified?: boolean;
+  phoneVerified?: boolean;
+  authProviders?: string[];
   isDemo: boolean;
   role: 'user' | 'moderator';
   displayName: string;

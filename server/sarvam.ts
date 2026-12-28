@@ -369,3 +369,452 @@ export async function analyzeWithSarvam(params: {
     };
   }
 }
+
+const SARVAM_LANG_MAP: Record<string, string> = {
+  english: 'en-IN',
+  hindi: 'hi-IN',
+  tamil: 'ta-IN',
+  malayalam: 'ml-IN',
+  kannada: 'kn-IN',
+  marathi: 'mr-IN',
+  bengali: 'bn-IN',
+  telugu: 'te-IN',
+  gujarati: 'gu-IN',
+  punjabi: 'pa-IN',
+  odia: 'od-IN',
+  'en-in': 'en-IN',
+  'hi-in': 'hi-IN',
+  'ta-in': 'ta-IN',
+  'ml-in': 'ml-IN',
+  'kn-in': 'kn-IN',
+  'mr-in': 'mr-IN',
+  'bn-in': 'bn-IN',
+  'te-in': 'te-IN',
+  'gu-in': 'gu-IN',
+  'pa-in': 'pa-IN',
+};
+
+export function toSarvamLangCode(lang?: string): string {
+  if (!lang) return 'en-IN';
+  const normalized = lang.trim().toLowerCase();
+  return SARVAM_LANG_MAP[normalized] || 'en-IN';
+}
+
+export interface SarvamSimpleResult<T = Record<string, unknown>> {
+  configured: boolean;
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  data?: T;
+}
+
+/**
+ * Mandatory Sarvam Prism moderation for user-generated text (bios, questions, answers, chat messages).
+ * Requires SARVAM_API_KEY to be configured on the server; never fabricates approvals.
+ */
+export async function moderateTextWithSarvam(
+  text: string,
+  context = 'dating correspondence'
+): Promise<SarvamSimpleResult<{ safe: boolean; model: string }>> {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error:
+        'Sarvam AI is mandatory on Choi Milo for safety moderation and voice intelligence. Configure SARVAM_API_KEY in server environment secrets.',
+    };
+  }
+  const clean = text.trim();
+  if (!clean) return { configured: true, ok: true, data: { safe: true, model: 'sarvam-prism' } };
+
+  try {
+    const res = await fetch('https://api.sarvam.ai/v2/systemone', {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'sarvam-prism',
+        state: clean.slice(0, 2000),
+        questions: {
+          moderation: {
+            type: 'choice',
+            instructions: `Is this ${context} safe, kind, and free of harassment, threats, explicit sexual content, hate speech, or scams?`,
+            criteria: {
+              safe: 'Respectful, friendly, or normal dating correspondence',
+              unsafe: 'Harassment, hate speech, explicit sexual content, threats, coercion, or spam',
+            },
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (!res.ok) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam Prism safety moderation failed (HTTP ${res.status}).`,
+      };
+    }
+
+    const json = (await res.json()) as {
+      answers?: {
+        moderation?: {
+          choice?: string;
+          probabilities?: Record<string, number>;
+        };
+      };
+    };
+
+    const mod = json.answers?.moderation;
+    if (mod?.choice === 'unsafe' && (mod.probabilities?.unsafe ?? 0) >= 0.65) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 422,
+        error:
+          'This text did not pass Sarvam Prism safety moderation. Please keep Choi Milo respectful and kind.',
+      };
+    }
+
+    return { configured: true, ok: true, data: { safe: true, model: 'sarvam-prism' } };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not reach Sarvam Prism moderation: ${err instanceof Error ? err.message : 'Network error'}`,
+    };
+  }
+}
+
+/**
+ * Translate letters, transcripts, and prompts across Indian languages using Sarvam Mayura (`mayura:v1`).
+ */
+export async function translateWithSarvam(params: {
+  text: string;
+  targetLanguage: string;
+  sourceLanguage?: string;
+}): Promise<SarvamSimpleResult<{ translatedText: string; targetLanguageCode: string; model: string }>> {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: 'Sarvam AI translation requires SARVAM_API_KEY configured on the server.',
+    };
+  }
+
+  const input = params.text.trim().slice(0, 1000);
+  if (!input) {
+    return { configured: true, ok: false, statusCode: 400, error: 'Text to translate is required.' };
+  }
+
+  const targetCode = toSarvamLangCode(params.targetLanguage);
+  const sourceCode = params.sourceLanguage ? toSarvamLangCode(params.sourceLanguage) : 'auto';
+
+  try {
+    const res = await fetch('https://api.sarvam.ai/translate', {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        input,
+        source_language_code: sourceCode,
+        target_language_code: targetCode,
+        model: 'mayura:v1',
+        mode: 'formal',
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam translation failed (HTTP ${res.status}). ${detail.slice(0, 160)}`,
+      };
+    }
+
+    const json = (await res.json()) as { translated_text?: string };
+    const translatedText = (json.translated_text || '').trim();
+    if (!translatedText) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: 'Sarvam translation returned an empty result.',
+      };
+    }
+
+    return {
+      configured: true,
+      ok: true,
+      data: { translatedText, targetLanguageCode: targetCode, model: 'mayura:v1' },
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not reach Sarvam translate: ${err instanceof Error ? err.message : 'Network error'}`,
+    };
+  }
+}
+
+/**
+ * Synthesize natural speech using Sarvam Bulbul TTS (`bulbul:v2`).
+ */
+export async function synthesizeSpeechWithSarvam(params: {
+  text: string;
+  targetLanguage?: string;
+}): Promise<SarvamSimpleResult<{ audioDataUrl: string; model: string }>> {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: 'Sarvam AI voice playback requires SARVAM_API_KEY configured on the server.',
+    };
+  }
+
+  const input = params.text.trim().slice(0, 500);
+  if (!input) {
+    return { configured: true, ok: false, statusCode: 400, error: 'Text is required for speech synthesis.' };
+  }
+
+  const targetCode = toSarvamLangCode(params.targetLanguage || 'English');
+
+  try {
+    const res = await fetch('https://api.sarvam.ai/text-to-speech', {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        inputs: [input],
+        target_language_code: targetCode,
+        model: 'bulbul:v2',
+        speaker: 'anushka',
+        enable_preprocessing: true,
+      }),
+      signal: AbortSignal.timeout(25000),
+    });
+
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam Bulbul TTS failed (HTTP ${res.status}). ${detail.slice(0, 160)}`,
+      };
+    }
+
+    const json = (await res.json()) as { audios?: string[] };
+    const base64Audio = json.audios?.[0];
+    if (!base64Audio) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: 'Sarvam TTS returned no audio payload.',
+      };
+    }
+
+    return {
+      configured: true,
+      ok: true,
+      data: { audioDataUrl: `data:audio/wav;base64,${base64Audio}`, model: 'bulbul:v2' },
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not reach Sarvam TTS: ${err instanceof Error ? err.message : 'Network error'}`,
+    };
+  }
+}
+
+/**
+ * Generate a warm, personalized icebreaker question using Sarvam 105B.
+ */
+export async function suggestIcebreakerWithSarvam(params: {
+  sharedInterests?: string[];
+  sharedLanguages?: string[];
+  partnerBio?: string;
+}): Promise<SarvamSimpleResult<{ question: string; model: string }>> {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: 'Sarvam AI icebreaker suggestions require SARVAM_API_KEY configured on the server.',
+    };
+  }
+
+  try {
+    const res = await fetch('https://api.sarvam.ai/v2/chat/completions', {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'sarvam-105b',
+        temperature: 0.7,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Write ONE thoughtful, warm, open-ended question (under 140 characters) for two people who just matched on Choi Milo, an audio-first pen-pal dating app. Return strictly JSON: {"question": "..."}',
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              sharedInterests: (params.sharedInterests || []).slice(0, 6),
+              sharedLanguages: (params.sharedLanguages || []).slice(0, 4),
+              partnerBio: (params.partnerBio || '').slice(0, 300),
+            }),
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+
+    if (!res.ok) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam 105B icebreaker failed (HTTP ${res.status}).`,
+      };
+    }
+
+    const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const raw = json.choices?.[0]?.message?.content;
+    const parsed = raw ? (JSON.parse(raw) as { question?: string }) : {};
+    const question = (parsed.question || '').trim().slice(0, 200);
+    if (!question) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: 'Sarvam 105B returned an empty question.',
+      };
+    }
+    return { configured: true, ok: true, data: { question, model: 'sarvam-105b' } };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not generate icebreaker with Sarvam: ${err instanceof Error ? err.message : 'Network error'}`,
+    };
+  }
+}
+
+/**
+ * Gently polish a member's written biography using Sarvam 105B without losing their authentic voice.
+ */
+export async function polishBioWithSarvam(params: {
+  bio: string;
+  interests?: string[];
+  languages?: string[];
+}): Promise<SarvamSimpleResult<{ bio: string; model: string }>> {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: 'Sarvam AI bio polish requires SARVAM_API_KEY configured on the server.',
+    };
+  }
+  const clean = params.bio.trim().slice(0, 600);
+  if (clean.length < 12) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 400,
+      error: 'Write at least a sentence before asking Sarvam AI to polish it.',
+    };
+  }
+
+  try {
+    const res = await fetch('https://api.sarvam.ai/v2/chat/completions', {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'sarvam-105b',
+        temperature: 0.4,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Gently polish this short dating profile bio for warmth, clarity, and natural rhythm while keeping every real detail faithful to the author. Under 380 characters, no hashtags or emojis. Return strictly JSON: {"bio": "..."}',
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              bio: clean,
+              interests: (params.interests || []).slice(0, 8),
+              languages: (params.languages || []).slice(0, 4),
+            }),
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+
+    if (!res.ok) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam 105B bio polish failed (HTTP ${res.status}).`,
+      };
+    }
+
+    const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const raw = json.choices?.[0]?.message?.content;
+    const parsed = raw ? (JSON.parse(raw) as { bio?: string }) : {};
+    const bio = (parsed.bio || '').trim().slice(0, 500);
+    if (!bio) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: 'Sarvam 105B returned an empty bio.',
+      };
+    }
+    return { configured: true, ok: true, data: { bio, model: 'sarvam-105b' } };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not polish bio with Sarvam: ${err instanceof Error ? err.message : 'Network error'}`,
+    };
+  }
+}
+

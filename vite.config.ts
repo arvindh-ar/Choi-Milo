@@ -5,7 +5,30 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  let localFb: Record<string, string> = {};
+  const fbConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(fbConfigPath)) {
+    try {
+      localFb = JSON.parse(fs.readFileSync(fbConfigPath, 'utf8'));
+    } catch {
+      localFb = {};
+    }
+  }
+
   return {
+    define: {
+      __FB_FALLBACK_CONFIG__: JSON.stringify({
+        projectId: process.env.VITE_FIREBASE_PROJECT_ID || localFb.projectId || '',
+        appId: process.env.VITE_FIREBASE_APP_ID || localFb.appId || '',
+        apiKey: process.env.VITE_FIREBASE_API_KEY || localFb.apiKey || '',
+        authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || localFb.authDomain || '',
+        firestoreDatabaseId:
+          process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || localFb.firestoreDatabaseId || '(default)',
+        storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || localFb.storageBucket || '',
+        messagingSenderId:
+          process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || localFb.messagingSenderId || '',
+      }),
+    },
     plugins: [
       react(),
       tailwindcss(),
