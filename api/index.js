@@ -1,0 +1,3610 @@
+// server/app.ts
+import "dotenv/config";
+import crypto3 from "node:crypto";
+import fs3 from "node:fs";
+import path3 from "node:path";
+import express from "express";
+
+// server/audioSynth.ts
+function synthesizeDemoWav(options) {
+  const sampleRate = 16e3;
+  const totalSamples = Math.floor(sampleRate * options.durationSec);
+  const dataSize = totalSamples * 2;
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write("RIFF", 0);
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write("WAVE", 8);
+  buffer.write("fmt ", 12);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write("data", 36);
+  buffer.writeUInt32LE(dataSize, 40);
+  const notes = [1, 1.125, 1.25, 1.333, 1.5, 1.25, 1.125, 1];
+  let sumSq = 0;
+  let quietCount = 0;
+  let s = (options.seed * 9301 + 49297) % 233280;
+  const nextRand = () => {
+    s = (s * 9301 + 49297) % 233280;
+    return s / 233280;
+  };
+  const phraseCount = 4 + options.seed % 3;
+  const phraseLen = totalSamples / phraseCount;
+  for (let i = 0; i < totalSamples; i++) {
+    const t = i / sampleRate;
+    const phraseIdx = Math.floor(i / phraseLen);
+    const phrasePos = i % phraseLen / phraseLen;
+    const isPause = phrasePos > 0.82 && phraseIdx < phraseCount - 1;
+    const env = isPause ? 0.015 : Math.sin(Math.min(1, phrasePos / 0.82) * Math.PI) * (0.55 + 0.45 * Math.sin(2 * Math.PI * (2.6 + options.seed % 2 * 0.4) * t));
+    const note = notes[(phraseIdx + options.seed) % notes.length];
+    const vibrato = 1 + 8e-3 * Math.sin(2 * Math.PI * 5.2 * t);
+    const freq = options.baseFreqHz * note * vibrato;
+    const raw = 0.55 * Math.sin(2 * Math.PI * freq * t) + 0.22 * Math.sin(2 * Math.PI * freq * 2 * t) + 0.08 * Math.sin(2 * Math.PI * freq * 3 * t) + 0.02 * (nextRand() - 0.5);
+    const sample = Math.max(-0.9, Math.min(0.9, raw * env * 0.35));
+    const int16 = Math.round(sample * 32767);
+    buffer.writeInt16LE(int16, 44 + i * 2);
+    sumSq += sample * sample;
+    if (Math.abs(sample) < 0.02) quietCount++;
+  }
+  const barCount = 36;
+  const step = Math.floor(totalSamples / barCount);
+  const waveformPeaks = [];
+  for (let b = 0; b < barCount; b++) {
+    let maxAmp = 0;
+    const start = b * step;
+    const end = Math.min(totalSamples, start + step);
+    for (let j = start; j < end; j += 8) {
+      const amp = Math.abs(buffer.readInt16LE(44 + j * 2)) / 32767;
+      if (amp > maxAmp) maxAmp = amp;
+    }
+    waveformPeaks.push(Math.round(Math.min(1, maxAmp * 2.8) * 100) / 100);
+  }
+  const rmsLevel = Math.round(Math.sqrt(sumSq / totalSamples) * 1e3) / 1e3;
+  const silenceRatio = Math.round(quietCount / totalSamples * 100) / 100;
+  return {
+    buffer,
+    waveformPeaks,
+    durationSec: options.durationSec,
+    rmsLevel,
+    silenceRatio
+  };
+}
+function measureWavBuffer(buffer) {
+  if (buffer.length < 44) return null;
+  if (buffer.toString("ascii", 0, 4) !== "RIFF" || buffer.toString("ascii", 8, 12) !== "WAVE") {
+    return null;
+  }
+  const channels = buffer.readUInt16LE(22) || 1;
+  const sampleRate = buffer.readUInt32LE(24) || 16e3;
+  const bitsPerSample = buffer.readUInt16LE(34) || 16;
+  if (bitsPerSample !== 16) return null;
+  const dataOffset = 44;
+  const sampleCount = Math.floor((buffer.length - dataOffset) / (2 * channels));
+  if (sampleCount <= 0) return null;
+  let sumSq = 0;
+  let quietCount = 0;
+  const barCount = 36;
+  const step = Math.max(1, Math.floor(sampleCount / barCount));
+  const peaks = [];
+  for (let b = 0; b < barCount; b++) {
+    let maxAmp = 0;
+    const start = b * step;
+    const end = Math.min(sampleCount, start + step);
+    for (let i = start; i < end; i++) {
+      const bytePos = dataOffset + i * 2 * channels;
+      if (bytePos + 1 >= buffer.length) break;
+      const amp = Math.abs(buffer.readInt16LE(bytePos)) / 32768;
+      if (amp > maxAmp) maxAmp = amp;
+      sumSq += amp * amp;
+      if (amp < 0.02) quietCount++;
+    }
+    peaks.push(Math.round(Math.min(1, maxAmp * 1.4) * 100) / 100);
+  }
+  return {
+    durationSec: Math.round(sampleCount / sampleRate * 10) / 10,
+    rmsLevel: Math.round(Math.sqrt(sumSq / sampleCount) * 1e3) / 1e3,
+    silenceRatio: Math.round(quietCount / sampleCount * 100) / 100,
+    waveformPeaks: peaks
+  };
+}
+
+// server/domain.ts
+import crypto from "node:crypto";
+var DomainError = class extends Error {
+  constructor(message, statusCode = 400) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+};
+function makePairKey(userId1, userId2) {
+  return [userId1, userId2].sort().join("::");
+}
+function nowIso() {
+  return (/* @__PURE__ */ new Date()).toISOString();
+}
+function computeAgeFromDob(dob) {
+  const parsed = new Date(dob);
+  if (Number.isNaN(parsed.getTime())) return 0;
+  const today = /* @__PURE__ */ new Date();
+  let age = today.getFullYear() - parsed.getFullYear();
+  const m = today.getMonth() - parsed.getMonth();
+  if (m < 0 || m === 0 && today.getDate() < parsed.getDate()) {
+    age--;
+  }
+  return age;
+}
+function computeProfileCompletion(store, userId) {
+  const user = store.users.find((u) => u.id === userId);
+  if (!user) return 0;
+  const checks = [
+    Boolean(user.displayName.trim()),
+    user.ageConfirmed18Plus && user.age >= 18,
+    user.languages.length > 0,
+    user.intentions.length > 0,
+    user.interests.length >= 2,
+    user.bio.trim().length >= 20,
+    Boolean(user.avatarId),
+    Boolean(user.privatePhotoPath),
+    user.aiVoiceConsent,
+    store.voiceRecordings.some((r) => r.userId === user.id && r.kind === "intro"),
+    store.profileAnswers.some((a) => a.userId === user.id)
+  ];
+  const done = checks.filter(Boolean).length;
+  return Math.round(done / checks.length * 100);
+}
+function toPublicProfile(store, user) {
+  const voiceRecordings = store.voiceRecordings.filter((r) => r.userId === user.id && (r.kind === "intro" || r.kind === "question-answer" || r.kind === "prompt")).sort((a, b) => a.kind === "intro" ? -1 : b.kind === "intro" ? 1 : b.createdAt.localeCompare(a.createdAt));
+  const answers = store.profileAnswers.filter((a) => a.userId === user.id && a.visibleInDiscovery).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const communicationTags = Array.from(
+    new Set(
+      voiceRecordings.flatMap((r) => r.tags.filter((t) => t.enabled).map((t) => t.label))
+    )
+  );
+  return {
+    id: user.id,
+    isDemo: user.isDemo,
+    displayName: user.displayName,
+    age: user.age,
+    gender: user.gender,
+    locationCity: user.preferences.showLocationInDiscovery ? user.locationCity : void 0,
+    languages: [...user.languages],
+    intentions: [...user.intentions],
+    interests: [...user.interests],
+    bio: user.bio,
+    avatarId: user.avatarId,
+    hasPrivatePhoto: Boolean(user.privatePhotoPath),
+    communicationTags,
+    voiceRecordings,
+    answers,
+    questionsToAsk: [...user.questionsToAsk],
+    profileCompletion: computeProfileCompletion(store, user.id)
+  };
+}
+function addMilestone(store, matchId, type, title, note) {
+  const existing = store.milestones.find((m) => m.matchId === matchId && m.type === type);
+  if (existing && type !== "connection_ended") return existing;
+  const milestone = {
+    id: `ms-${crypto.randomUUID().slice(0, 10)}`,
+    matchId,
+    type,
+    title,
+    note,
+    createdAt: nowIso()
+  };
+  store.milestones.push(milestone);
+  return milestone;
+}
+function recordEvent(store, params) {
+  store.events.push({
+    id: `ev-${crypto.randomUUID().slice(0, 10)}`,
+    userId: params.userId,
+    targetUserId: params.targetUserId,
+    matchId: params.matchId,
+    source: params.source,
+    type: params.type,
+    metadata: params.metadata,
+    createdAt: nowIso()
+  });
+}
+function recordDiscoveryAction(store, fromUserId, toUserId, action, source) {
+  if (fromUserId === toUserId) {
+    throw new DomainError("You cannot interact with your own profile.", 400);
+  }
+  const fromUser = store.users.find((u) => u.id === fromUserId);
+  const toUser = store.users.find((u) => u.id === toUserId);
+  if (!fromUser || !toUser) {
+    throw new DomainError("Profile not found.", 404);
+  }
+  if (fromUser.blockedUserIds.includes(toUserId) || toUser.blockedUserIds.includes(fromUserId)) {
+    throw new DomainError("This profile is unavailable.", 403);
+  }
+  if (action === "save") {
+    const existingSaveIdx = store.swipes.findIndex(
+      (s) => s.fromUserId === fromUserId && s.toUserId === toUserId && s.action === "save"
+    );
+    if (existingSaveIdx >= 0) {
+      store.swipes.splice(existingSaveIdx, 1);
+      return { matchCreated: false, saved: false };
+    }
+    store.swipes.push({
+      id: `sw-${crypto.randomUUID().slice(0, 10)}`,
+      fromUserId,
+      toUserId,
+      action: "save",
+      source,
+      createdAt: nowIso()
+    });
+    recordEvent(store, { userId: fromUserId, targetUserId: toUserId, source, type: "save" });
+    return { matchCreated: false, saved: true };
+  }
+  const existingLikeOrPass = store.swipes.find(
+    (s) => s.fromUserId === fromUserId && s.toUserId === toUserId && (s.action === "like" || s.action === "pass")
+  );
+  if (existingLikeOrPass) {
+    existingLikeOrPass.action = action;
+    existingLikeOrPass.source = source;
+    existingLikeOrPass.createdAt = nowIso();
+  } else {
+    store.swipes.push({
+      id: `sw-${crypto.randomUUID().slice(0, 10)}`,
+      fromUserId,
+      toUserId,
+      action,
+      source,
+      createdAt: nowIso()
+    });
+  }
+  recordEvent(store, { userId: fromUserId, targetUserId: toUserId, source, type: action });
+  if (action !== "like") {
+    return { matchCreated: false, saved: false };
+  }
+  const reciprocalLike = store.swipes.find(
+    (s) => s.fromUserId === toUserId && s.toUserId === fromUserId && s.action === "like"
+  );
+  if (!reciprocalLike) {
+    return { matchCreated: false, saved: false };
+  }
+  const pairKey = makePairKey(fromUserId, toUserId);
+  const existingMatch = store.matches.find((m) => m.pairKey === pairKey);
+  if (existingMatch) {
+    if (!existingMatch.originSources.includes(source)) {
+      existingMatch.originSources.push(source);
+    }
+    return { matchCreated: false, match: existingMatch, saved: false };
+  }
+  const [userAId, userBId] = [fromUserId, toUserId].sort();
+  const originSources = Array.from(/* @__PURE__ */ new Set([reciprocalLike.source, source]));
+  const match = {
+    id: `m-${crypto.randomUUID().slice(0, 10)}`,
+    pairKey,
+    userAId,
+    userBId,
+    originSources,
+    questionExchange: {
+      conversationUnlocked: false
+    },
+    meetingInterest: {
+      userAConsent: false,
+      userBConsent: false,
+      photosRevealed: false
+    },
+    stage: "intro",
+    createdAt: nowIso()
+  };
+  store.matches.push(match);
+  addMilestone(store, match.id, "introduced", "Introduced", `Discovered via ${originSources.join(" & ")}`);
+  addMilestone(store, match.id, "matched", "Matched", "Two voices, one mutual connection.");
+  recordEvent(store, {
+    userId: fromUserId,
+    targetUserId: toUserId,
+    matchId: match.id,
+    source,
+    type: "match"
+  });
+  return { matchCreated: true, match, saved: false };
+}
+function getParticipantRole(match, userId) {
+  if (match.userAId === userId) return "A";
+  if (match.userBId === userId) return "B";
+  throw new DomainError("You are not a participant in this match.", 403);
+}
+function submitExchangeQuestion(store, matchId, userId, questionText) {
+  const clean = questionText.trim();
+  if (clean.length < 6 || clean.length > 240) {
+    throw new DomainError("Please enter a question between 6 and 240 characters.", 400);
+  }
+  const match = store.matches.find((m) => m.id === matchId);
+  if (!match) throw new DomainError("Match not found.", 404);
+  if (match.closedAt) throw new DomainError("This connection has been closed.", 409);
+  const role = getParticipantRole(match, userId);
+  if (role === "A") {
+    match.questionExchange.questionFromA = clean;
+  } else {
+    match.questionExchange.questionFromB = clean;
+  }
+  return match;
+}
+function submitExchangeAnswer(store, matchId, userId, answer) {
+  const text = (answer.text ?? "").trim();
+  if (!text && !answer.voiceRecordingId) {
+    throw new DomainError("Please provide a written answer, a voice answer, or both.", 400);
+  }
+  const match = store.matches.find((m) => m.id === matchId);
+  if (!match) throw new DomainError("Match not found.", 404);
+  if (match.closedAt) throw new DomainError("This connection has been closed.", 409);
+  const role = getParticipantRole(match, userId);
+  if (role === "A" && !match.questionExchange.questionFromB) {
+    throw new DomainError("Waiting for their question before you can answer.", 409);
+  }
+  if (role === "B" && !match.questionExchange.questionFromA) {
+    throw new DomainError("Waiting for their question before you can answer.", 409);
+  }
+  if (answer.voiceRecordingId) {
+    const rec = store.voiceRecordings.find(
+      (r) => r.id === answer.voiceRecordingId && r.userId === userId
+    );
+    if (!rec) {
+      throw new DomainError("Referenced voice recording was not found.", 404);
+    }
+  }
+  const submitted = {
+    text,
+    voiceRecordingId: answer.voiceRecordingId,
+    submittedAt: nowIso()
+  };
+  if (role === "A") {
+    match.questionExchange.answerByA = submitted;
+  } else {
+    match.questionExchange.answerByB = submitted;
+  }
+  const qe = match.questionExchange;
+  if (qe.questionFromA && qe.questionFromB && qe.answerByA && qe.answerByB && !qe.conversationUnlocked) {
+    qe.conversationUnlocked = true;
+    qe.unlockedAt = nowIso();
+    match.stage = "chat";
+    addMilestone(store, match.id, "questions_exchanged", "Questions exchanged");
+    addMilestone(
+      store,
+      match.id,
+      "conversation_unlocked",
+      "Conversation unlocked",
+      "Both questions were thoughtfully answered."
+    );
+    recordEvent(store, { userId, matchId: match.id, type: "conversation_unlocked" });
+  }
+  return match;
+}
+function assertMessagingAllowed(store, matchId, userId) {
+  const match = store.matches.find((m) => m.id === matchId);
+  if (!match) throw new DomainError("Match not found.", 404);
+  getParticipantRole(match, userId);
+  if (match.closedAt) {
+    throw new DomainError("This connection has been closed.", 403);
+  }
+  const userA = store.users.find((u) => u.id === match.userAId);
+  const userB = store.users.find((u) => u.id === match.userBId);
+  if (userA?.blockedUserIds.includes(match.userBId) || userB?.blockedUserIds.includes(match.userAId)) {
+    throw new DomainError("Messaging is unavailable for this connection.", 403);
+  }
+  if (!match.questionExchange.conversationUnlocked) {
+    throw new DomainError(
+      "Conversation is locked until both people ask and answer a question.",
+      403
+    );
+  }
+  return match;
+}
+function sendMessage(store, matchId, senderId, payload) {
+  assertMessagingAllowed(store, matchId, senderId);
+  let voiceAudioUrl;
+  let voiceDurationSec;
+  let waveformPeaks;
+  if (payload.kind === "voice") {
+    if (!payload.voiceRecordingId) {
+      throw new DomainError("A voice recording is required for voice notes.", 400);
+    }
+    const rec = store.voiceRecordings.find(
+      (r) => r.id === payload.voiceRecordingId && r.userId === senderId
+    );
+    if (!rec) {
+      throw new DomainError("Voice recording not found.", 404);
+    }
+    voiceAudioUrl = rec.audioUrl;
+    voiceDurationSec = rec.measured?.durationSec;
+    waveformPeaks = rec.measured?.waveformPeaks;
+  } else {
+    const clean = (payload.text ?? "").trim();
+    if (!clean) {
+      throw new DomainError("Message cannot be empty.", 400);
+    }
+    if (clean.length > 2e3) {
+      throw new DomainError("Message exceeds 2,000 character limit.", 400);
+    }
+  }
+  const msg = {
+    id: `msg-${crypto.randomUUID().slice(0, 10)}`,
+    matchId,
+    senderId,
+    kind: payload.kind,
+    text: (payload.text ?? "").trim(),
+    voiceRecordingId: payload.voiceRecordingId,
+    voiceAudioUrl,
+    voiceDurationSec,
+    waveformPeaks,
+    createdAt: nowIso()
+  };
+  store.messages.push(msg);
+  return msg;
+}
+function updateMeetingInterest(store, matchId, userId, consent) {
+  const match = store.matches.find((m) => m.id === matchId);
+  if (!match) throw new DomainError("Match not found.", 404);
+  if (match.closedAt) throw new DomainError("This connection has been closed.", 409);
+  const role = getParticipantRole(match, userId);
+  if (match.meetingInterest.photosRevealed && !consent) {
+    throw new DomainError("Photos have already been mutually revealed. You may still close the connection at any time.", 409);
+  }
+  if (consent && !match.questionExchange.conversationUnlocked) {
+    throw new DomainError("Complete the mutual question exchange before expressing interest to meet.", 403);
+  }
+  if (role === "A") {
+    match.meetingInterest.userAConsent = consent;
+    match.meetingInterest.userAConsentedAt = consent ? nowIso() : void 0;
+  } else {
+    match.meetingInterest.userBConsent = consent;
+    match.meetingInterest.userBConsentedAt = consent ? nowIso() : void 0;
+  }
+  if (consent) {
+    recordEvent(store, { userId, matchId: match.id, type: "photo_reveal_interest" });
+  }
+  if (match.meetingInterest.userAConsent && match.meetingInterest.userBConsent && !match.meetingInterest.photosRevealed) {
+    match.meetingInterest.photosRevealed = true;
+    match.meetingInterest.revealedAt = nowIso();
+    if (match.stage === "intro" || match.stage === "chat") {
+      match.stage = "reveal";
+    }
+    addMilestone(
+      store,
+      match.id,
+      "photos_revealed",
+      "Photos revealed",
+      "Both of you independently chose to reveal photos."
+    );
+    recordEvent(store, { userId, matchId: match.id, type: "photos_revealed" });
+  }
+  return match;
+}
+function canAccessPrivatePhoto(store, matchId, requesterId, targetUserId) {
+  const match = store.matches.find((m) => m.id === matchId);
+  if (!match) return false;
+  if (match.userAId !== requesterId && match.userBId !== requesterId) return false;
+  if (match.userAId !== targetUserId && match.userBId !== targetUserId) return false;
+  if (requesterId === targetUserId) return true;
+  return Boolean(match.meetingInterest.photosRevealed);
+}
+function advanceChronicleStage(store, matchId, userId, stage, note) {
+  const match = store.matches.find((m) => m.id === matchId);
+  if (!match) throw new DomainError("Match not found.", 404);
+  getParticipantRole(match, userId);
+  if (stage === "ended") {
+    if (!match.closedAt) {
+      match.closedAt = nowIso();
+      match.closedByUserId = userId;
+      match.closeReason = (note ?? "").trim() || "Ended privately without penalty.";
+      match.stage = "ended";
+      addMilestone(
+        store,
+        match.id,
+        "connection_ended",
+        "Connection ended",
+        "Leaving a connection carries no penalty on Choi Milo."
+      );
+      if (match.meetingInterest.photosRevealed && match.meetingInterest.revealedAt) {
+        const elapsedMs = Date.now() - new Date(match.meetingInterest.revealedAt).getTime();
+        if (elapsedMs < 24 * 60 * 60 * 1e3) {
+          const user = store.users.find((u) => u.id === userId);
+          if (user) {
+            user.postRevealExitCount = (user.postRevealExitCount ?? 0) + 1;
+          }
+        }
+      }
+    }
+    return match;
+  }
+  if (match.closedAt) {
+    throw new DomainError("This connection has already been closed.", 409);
+  }
+  if (stage === "continue") {
+    match.stage = "continue";
+    addMilestone(store, match.id, "chose_continue", "Chose to continue", note?.trim());
+  } else if (stage === "date") {
+    match.stage = "date";
+    addMilestone(store, match.id, "chose_date", "Chose to date", note?.trim());
+  }
+  return match;
+}
+function blockUser(store, userId, targetUserId) {
+  if (userId === targetUserId) throw new DomainError("Cannot block yourself.", 400);
+  const user = store.users.find((u) => u.id === userId);
+  if (!user) throw new DomainError("User not found.", 404);
+  if (!user.blockedUserIds.includes(targetUserId)) {
+    user.blockedUserIds.push(targetUserId);
+  }
+}
+function submitReport(store, params) {
+  if (params.reporterId === params.reportedUserId) {
+    throw new DomainError("You cannot report your own account.", 400);
+  }
+  const reported = store.users.find((u) => u.id === params.reportedUserId);
+  if (!reported) {
+    throw new DomainError("Reported user not found.", 404);
+  }
+  const desc = params.description.trim();
+  if (desc.length < 10) {
+    throw new DomainError("Please provide at least 10 characters explaining what happened.", 400);
+  }
+  const patternFlagNote = reported.postRevealExitCount >= 3 ? "Pattern signal noted: multiple exits occurred shortly after photo reveal. This is NOT proof of misconduct and requires context and human review." : void 0;
+  const report = {
+    id: `rep-${crypto.randomUUID().slice(0, 10)}`,
+    reporterId: params.reporterId,
+    reportedUserId: params.reportedUserId,
+    matchId: params.matchId,
+    category: params.category,
+    description: desc,
+    messageIds: params.messageIds ?? [],
+    evidenceNote: params.evidenceNote?.trim() || void 0,
+    evidenceAttachmentPath: params.evidenceAttachmentPath,
+    hasAttachment: Boolean(params.evidenceAttachmentPath),
+    status: "submitted",
+    patternFlagNote,
+    createdAt: nowIso(),
+    updatedAt: nowIso()
+  };
+  store.reports.push(report);
+  return report;
+}
+function applyModerationDecision(store, params) {
+  const moderator = store.users.find((u) => u.id === params.moderatorId);
+  if (!moderator || moderator.role !== "moderator") {
+    throw new DomainError("Moderator permissions required.", 403);
+  }
+  const report = store.reports.find((r) => r.id === params.reportId);
+  if (!report) throw new DomainError("Report not found.", 404);
+  const rationale = params.rationale.trim();
+  if (rationale.length < 8) {
+    throw new DomainError("Please document a clear moderation rationale.", 400);
+  }
+  if (params.decision !== "none" && !params.evidenceReviewed) {
+    throw new DomainError(
+      "Evidence and context must be reviewed before issuing a moderation consequence.",
+      400
+    );
+  }
+  report.status = params.status;
+  report.updatedAt = nowIso();
+  const target = store.users.find((u) => u.id === report.reportedUserId);
+  if (target) {
+    if (params.decision === "private_warning") target.moderationStatus = "warned";
+    else if (params.decision === "account_restriction") target.moderationStatus = "restricted";
+    else if (params.decision === "temp_suspension") target.moderationStatus = "suspended_temp";
+    else if (params.decision === "perm_suspension" || params.decision === "red_card") {
+      target.moderationStatus = "suspended_perm";
+    }
+  }
+  const action = {
+    id: `mod-${crypto.randomUUID().slice(0, 10)}`,
+    reportId: report.id,
+    targetUserId: report.reportedUserId,
+    moderatorId: params.moderatorId,
+    decision: params.decision,
+    rationale,
+    evidenceReviewed: params.evidenceReviewed,
+    createdAt: nowIso()
+  };
+  store.moderationActions.push(action);
+  return { report, action };
+}
+function submitReportAppeal(store, reportId, userId, appealText) {
+  const report = store.reports.find((r) => r.id === reportId);
+  if (!report) throw new DomainError("Report not found.", 404);
+  if (report.reporterId !== userId && report.reportedUserId !== userId) {
+    throw new DomainError("You do not have permission to appeal this report.", 403);
+  }
+  const clean = appealText.trim();
+  if (clean.length < 10) {
+    throw new DomainError("Please write at least 10 characters for your appeal.", 400);
+  }
+  report.appealText = clean;
+  report.appealedAt = nowIso();
+  report.status = "appealed";
+  report.updatedAt = nowIso();
+  return report;
+}
+function buildMatchSummary(store, match, viewerId) {
+  const myRole = getParticipantRole(match, viewerId);
+  const partnerId = myRole === "A" ? match.userBId : match.userAId;
+  const partnerUser = store.users.find((u) => u.id === partnerId);
+  const meUser = store.users.find((u) => u.id === viewerId);
+  if (!partnerUser || !meUser) {
+    throw new DomainError("Match participant missing.", 404);
+  }
+  const qe = match.questionExchange;
+  const myQuestion = myRole === "A" ? qe.questionFromA : qe.questionFromB;
+  const theirQuestion = myRole === "A" ? qe.questionFromB : qe.questionFromA;
+  const myAnswer = myRole === "A" ? qe.answerByA : qe.answerByB;
+  const theirAnswer = myRole === "A" ? qe.answerByB : qe.answerByA;
+  let exchangeStatus = "unlocked";
+  if (!qe.conversationUnlocked) {
+    if (!myQuestion) exchangeStatus = "waiting_your_question";
+    else if (!theirQuestion) exchangeStatus = "waiting_their_question";
+    else if (!myAnswer) exchangeStatus = "waiting_your_answer";
+    else exchangeStatus = "waiting_their_answer";
+  }
+  const matchMessages = store.messages.filter((m) => m.matchId === match.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const milestones = store.milestones.filter((ms) => ms.matchId === match.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const myMeetConsent = myRole === "A" ? match.meetingInterest.userAConsent : match.meetingInterest.userBConsent;
+  const theirMeetConsent = myRole === "A" ? match.meetingInterest.userBConsent : match.meetingInterest.userAConsent;
+  return {
+    match,
+    partner: toPublicProfile(store, partnerUser),
+    myRole,
+    myQuestion,
+    theirQuestion,
+    myAnswer,
+    theirAnswer,
+    exchangeStatus,
+    myMeetConsent,
+    theirMeetConsent,
+    lastMessage: matchMessages[matchMessages.length - 1],
+    milestones,
+    // Strictly server-gated: NEVER include partnerPhotoUrl unless mutually revealed
+    partnerPhotoUrl: match.meetingInterest.photosRevealed && partnerUser.privatePhotoPath ? `/api/matches/${match.id}/photos/${partnerUser.id}` : void 0,
+    myPhotoUrl: meUser.privatePhotoPath ? `/api/me/photo` : void 0
+  };
+}
+
+// server/recommendation.ts
+function intersectCaseInsensitive(a, b) {
+  const bSet = new Set(b.map((x) => x.trim().toLowerCase()));
+  return a.filter((x) => bSet.has(x.trim().toLowerCase()));
+}
+function getUserCommunicationTags(store, user) {
+  const fromPrefs = user.preferences.communicationPreferences ?? [];
+  const fromVoice = store.voiceRecordings.filter((r) => r.userId === user.id).flatMap((r) => r.tags.filter((t) => t.enabled).map((t) => t.label));
+  return Array.from(/* @__PURE__ */ new Set([...fromPrefs, ...fromVoice]));
+}
+function isEligibleCandidate(store, viewer, candidate, options = {}) {
+  if (candidate.id === viewer.id) return false;
+  if (!candidate.ageConfirmed18Plus || candidate.age < 18) return false;
+  if (candidate.role === "moderator" && !candidate.onboardingCompleted) return false;
+  if (candidate.moderationStatus === "suspended_temp" || candidate.moderationStatus === "suspended_perm") {
+    return false;
+  }
+  if (viewer.blockedUserIds.includes(candidate.id) || candidate.blockedUserIds.includes(viewer.id)) {
+    return false;
+  }
+  if (viewer.preferences.genderPreferences.length > 0 && !viewer.preferences.genderPreferences.includes(candidate.gender)) {
+    return false;
+  }
+  if (candidate.preferences.genderPreferences.length > 0 && !candidate.preferences.genderPreferences.includes(viewer.gender)) {
+    return false;
+  }
+  if (candidate.age < viewer.preferences.minAge || candidate.age > viewer.preferences.maxAge) {
+    return false;
+  }
+  if (viewer.age < candidate.preferences.minAge || viewer.age > candidate.preferences.maxAge) {
+    return false;
+  }
+  if (options.excludeMatched) {
+    const alreadyMatched = store.matches.some(
+      (m) => m.userAId === viewer.id && m.userBId === candidate.id || m.userAId === candidate.id && m.userBId === viewer.id
+    );
+    if (alreadyMatched) return false;
+  }
+  if (options.excludePassed) {
+    const alreadyPassed = store.swipes.some(
+      (s) => s.fromUserId === viewer.id && s.toUserId === candidate.id && s.action === "pass"
+    );
+    if (alreadyPassed) return false;
+  }
+  return true;
+}
+function scoreCompatibility(store, viewer, candidate) {
+  const weights = {
+    languages: 0.28,
+    interests: 0.24,
+    intentions: 0.22,
+    communication: 0.16,
+    engagement: 0.1
+  };
+  const sharedLanguages = intersectCaseInsensitive(viewer.languages, candidate.languages);
+  const sharedInterests = intersectCaseInsensitive(viewer.interests, candidate.interests);
+  const sharedIntentions = intersectCaseInsensitive(viewer.intentions, candidate.intentions);
+  const viewerComm = getUserCommunicationTags(store, viewer);
+  const candidateComm = getUserCommunicationTags(store, candidate);
+  const communicationOverlap = intersectCaseInsensitive(viewerComm, candidateComm);
+  const langScore = viewer.languages.length === 0 ? 50 : Math.min(100, Math.round(sharedLanguages.length / Math.max(1, Math.min(2, viewer.languages.length)) * 100));
+  const interestDenom = Math.max(1, Math.min(viewer.interests.length, candidate.interests.length, 4));
+  const interestScore = Math.min(100, Math.round(sharedInterests.length / interestDenom * 100));
+  const intentionScore = sharedIntentions.length > 0 ? Math.min(100, 75 + (sharedIntentions.length - 1) * 25) : 35;
+  const commScore = communicationOverlap.length > 0 ? Math.min(100, 60 + communicationOverlap.length * 20) : 45;
+  const completedListens = store.events.filter(
+    (e) => e.type === "completed_listen" && (e.userId === viewer.id && e.targetUserId === candidate.id || e.userId === candidate.id && e.targetUserId === viewer.id)
+  ).length;
+  const candidateHasVoice = store.voiceRecordings.some((r) => r.userId === candidate.id);
+  const engagementScore = Math.min(100, (candidateHasVoice ? 65 : 35) + completedListens * 20);
+  const total = Math.round(
+    langScore * weights.languages + interestScore * weights.interests + intentionScore * weights.intentions + commScore * weights.communication + engagementScore * weights.engagement
+  );
+  const parts = [];
+  if (sharedLanguages.length > 0) {
+    parts.push(
+      `share ${sharedLanguages.length === 1 ? sharedLanguages[0] : `${sharedLanguages.length} languages (${sharedLanguages.slice(0, 2).join(", ")})`}`
+    );
+  }
+  if (sharedInterests.length > 0) {
+    parts.push(`both enjoy ${sharedInterests.slice(0, 2).join(" and ")}`);
+  }
+  if (sharedIntentions.length > 0) {
+    parts.push(`aligned on ${sharedIntentions[0].replace(/-/g, " ")}`);
+  }
+  if (communicationOverlap.length > 0) {
+    parts.push(`prefer ${communicationOverlap[0].toLowerCase()}`);
+  }
+  const explanation = parts.length > 0 ? `You ${parts.join(", ")}.` : "Suggested as a thoughtful counterpoint within your discovery preferences.";
+  return {
+    score: Math.max(10, Math.min(99, total)),
+    sharedLanguages,
+    sharedInterests,
+    sharedIntentions,
+    communicationOverlap,
+    explanation,
+    weights,
+    subscores: {
+      languages: langScore,
+      interests: interestScore,
+      intentions: intentionScore,
+      communication: commScore,
+      engagement: engagementScore
+    }
+  };
+}
+function getDiscoveryFeed(store, viewerId, source, options = {}) {
+  const viewer = store.users.find((u) => u.id === viewerId);
+  if (!viewer) return [];
+  const savedSet = new Set(
+    store.swipes.filter((s) => s.fromUserId === viewer.id && s.action === "save").map((s) => s.toUserId)
+  );
+  const likedSet = new Set(
+    store.swipes.filter((s) => s.fromUserId === viewer.id && s.action === "like").map((s) => s.toUserId)
+  );
+  const candidates = store.users.filter(
+    (candidate) => isEligibleCandidate(store, viewer, candidate, {
+      excludeMatched: true,
+      excludePassed: true
+    })
+  ).filter((candidate) => options.includeLiked ? true : !likedSet.has(candidate.id));
+  const items = candidates.map((candidate) => {
+    const profile = toPublicProfile(store, candidate);
+    const compatibility = scoreCompatibility(store, viewer, candidate);
+    return {
+      ...profile,
+      compatibility,
+      isSaved: savedSet.has(candidate.id),
+      source
+    };
+  });
+  if (source === "letters") {
+    return items.sort((a, b) => b.compatibility.score - a.compatibility.score);
+  }
+  return items.sort((a, b) => {
+    if (a.isSaved !== b.isSaved) return a.isSaved ? -1 : 1;
+    const compDiff = computeProfileCompletion(store, b.id) - computeProfileCompletion(store, a.id);
+    if (compDiff !== 0) return compDiff;
+    return a.displayName.localeCompare(b.displayName);
+  });
+}
+
+// server/firebaseAuth.ts
+import fs from "node:fs";
+import path from "node:path";
+import { getApp, getApps, initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
+function getProjectId() {
+  const envProjectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || "";
+  if (envProjectId && envProjectId !== "remixed-project-id") {
+    return envProjectId;
+  }
+  try {
+    const cfgPath = path.resolve(process.cwd(), "firebase-applet-config.json");
+    if (!fs.existsSync(cfgPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    if (!raw.projectId || raw.projectId === "remixed-project-id") return null;
+    return raw.projectId;
+  } catch {
+    return null;
+  }
+}
+function ensureAdminApp() {
+  const projectId = getProjectId();
+  if (!projectId) {
+    throw new Error("Firebase project configuration is missing or incomplete.");
+  }
+  return getApps().length ? getApp() : initializeApp({ projectId });
+}
+async function verifyFirebaseIdToken(idToken) {
+  const app2 = ensureAdminApp();
+  const decoded = await getAuth(app2).verifyIdToken(idToken);
+  return {
+    uid: decoded.uid,
+    email: decoded.email,
+    emailVerified: Boolean(decoded.email_verified),
+    phoneNumber: decoded.phone_number,
+    name: typeof decoded.name === "string" ? decoded.name : void 0,
+    signInProvider: decoded.firebase?.sign_in_provider
+  };
+}
+
+// server/sarvam.ts
+import crypto2 from "node:crypto";
+var VALID_CATEGORIES = /* @__PURE__ */ new Set([
+  "communication_style",
+  "delivery_style",
+  "conversational"
+]);
+var VALID_PITCH_VARIATION = /* @__PURE__ */ new Set([
+  "steady",
+  "moderate",
+  "high"
+]);
+var VALID_VOCAL_ENERGY = /* @__PURE__ */ new Set([
+  "calm",
+  "moderate",
+  "high"
+]);
+function isSarvamConfigured() {
+  return Boolean(process.env.SARVAM_API_KEY && process.env.SARVAM_API_KEY.trim().length > 0);
+}
+function formatTagLabel(rawName) {
+  const cleaned = rawName.trim().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+  if (!cleaned) return "";
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1).toLowerCase();
+}
+async function checkSafetyWithPrism(apiKey, transcript) {
+  try {
+    const res = await fetch("https://api.sarvam.ai/v2/systemone", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "sarvam-prism",
+        state: transcript,
+        questions: {
+          moderation: {
+            type: "choice",
+            instructions: "Is this voice-dating prompt transcript safe and respectful?",
+            criteria: {
+              safe: "Respectful, friendly, or normal dating conversation",
+              unsafe: "Harassment, hate speech, explicit sexual content, threats, or spam"
+            }
+          }
+        }
+      }),
+      signal: AbortSignal.timeout(15e3)
+    });
+    if (!res.ok) return { usedPrism: false };
+    const json = await res.json();
+    const mod = json.answers?.moderation;
+    if (mod?.choice === "unsafe" && (mod.probabilities?.unsafe ?? 0) >= 0.7) {
+      return {
+        usedPrism: true,
+        blockedMessage: "Recording did not pass Sarvam Prism safety moderation. Please keep voice prompts respectful."
+      };
+    }
+    return { usedPrism: true };
+  } catch {
+    return { usedPrism: false };
+  }
+}
+async function analyzeWithSarvam(params) {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      statusCode: 503,
+      error: "Sarvam AI voice analysis is not configured on this server. Set SARVAM_API_KEY in the server environment secrets to enable live transcription, safety triage, and communication-style tagging."
+    };
+  }
+  let transcript = params.transcriptHint?.trim() || "";
+  let detectedLanguage = params.languages?.[0] || "English";
+  let usedStt = false;
+  try {
+    if (params.audioBuffer && params.audioBuffer.length > 0 && !transcript) {
+      const formData = new FormData();
+      const blob = new Blob([new Uint8Array(params.audioBuffer)], {
+        type: params.mimeType || "audio/wav"
+      });
+      formData.append("file", blob, params.fileName || "recording.wav");
+      formData.append("model", "saaras:v3");
+      formData.append("mode", "transcribe");
+      const sttRes = await fetch("https://api.sarvam.ai/speech-to-text", {
+        method: "POST",
+        headers: {
+          "api-subscription-key": apiKey
+        },
+        body: formData,
+        signal: AbortSignal.timeout(25e3)
+      });
+      if (!sttRes.ok) {
+        const detail = await sttRes.text().catch(() => "");
+        return {
+          configured: true,
+          statusCode: 502,
+          error: `Sarvam Saaras STT failed (HTTP ${sttRes.status}). ${detail ? detail.slice(0, 180) : "Check API key and audio format."}`
+        };
+      }
+      const sttJson = await sttRes.json();
+      const sttText = (sttJson.transcript ?? "").trim();
+      if (!sttText) {
+        return {
+          configured: true,
+          statusCode: 422,
+          error: "Sarvam Saaras STT returned an empty transcript. Try recording closer to the microphone or providing a transcript hint."
+        };
+      }
+      transcript = sttText;
+      if (sttJson.language_code) {
+        detectedLanguage = sttJson.language_code;
+      }
+      usedStt = true;
+    }
+    if (!transcript) {
+      return {
+        configured: true,
+        statusCode: 400,
+        error: "An audio recording or speech transcript hint is required for Sarvam AI analysis."
+      };
+    }
+    const prism = await checkSafetyWithPrism(apiKey, transcript);
+    if (prism.blockedMessage) {
+      return {
+        configured: true,
+        statusCode: 422,
+        error: prism.blockedMessage
+      };
+    }
+    const wordCount = transcript.split(/\s+/).filter(Boolean).length;
+    const duration = params.durationSec && params.durationSec > 0 ? params.durationSec : 0;
+    const speakingRateWpm = duration >= 3 && wordCount > 0 ? Math.round(wordCount / duration * 60) : void 0;
+    const paceRef = speakingRateWpm ?? 120;
+    const speakingPace = paceRef < 105 ? "slow" : paceRef > 155 ? "brisk" : "moderate";
+    const llmRes = await fetch("https://api.sarvam.ai/v2/chat/completions", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "sarvam-105b",
+        temperature: 0.3,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: [
+              "You analyze short voice-dating prompt transcripts for Choi Milo.",
+              "Return ONLY valid JSON matching this exact schema:",
+              "{",
+              '  "tags": [{ "name": "snake_case_tag", "confidence": 0.0-1.0, "category": "communication_style" | "delivery_style" | "conversational" }],',
+              '  "pitchVariation": "steady" | "moderate" | "high",',
+              '  "vocalEnergy": "calm" | "moderate" | "high",',
+              '  "feedback": ["short supportive tip 1", "short supportive tip 2"]',
+              "}",
+              "Rules:",
+              "- Provide 2 to 4 tags describing ONLY observable communication/delivery traits (e.g., storyteller, humorous_delivery, speaks_passionately, calm, expressive, conversational, thoughtful, curious, warm).",
+              "- NEVER infer clinical traits, mental health, intelligence, attractiveness, or trustworthiness.",
+              "- Provide 2 to 3 concise, encouraging feedback sentences."
+            ].join("\n")
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              promptTitle: params.promptTitle || "Voice introduction",
+              durationSec: duration || 15,
+              speakingPace,
+              detectedLanguage,
+              transcript
+            })
+          }
+        ]
+      }),
+      signal: AbortSignal.timeout(25e3)
+    });
+    if (!llmRes.ok) {
+      const detail = await llmRes.text().catch(() => "");
+      return {
+        configured: true,
+        statusCode: 502,
+        error: `Sarvam 105B analysis failed (HTTP ${llmRes.status}). ${detail ? detail.slice(0, 180) : llmRes.statusText}`
+      };
+    }
+    const llmJson = await llmRes.json();
+    const rawContent = llmJson.choices?.[0]?.message?.content;
+    if (!rawContent) {
+      return {
+        configured: true,
+        statusCode: 502,
+        error: "Sarvam 105B returned an empty analysis response."
+      };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(rawContent);
+    } catch {
+      return {
+        configured: true,
+        statusCode: 502,
+        error: "Sarvam 105B returned invalid JSON for voice analysis."
+      };
+    }
+    const tags = (parsed.tags || []).filter((t) => typeof t.name === "string" && t.name.trim().length > 0).slice(0, 4).map((t) => {
+      const confidence = Math.min(1, Math.max(0.5, Number(t.confidence) || 0.85));
+      const category = VALID_CATEGORIES.has(t.category) ? t.category : "communication_style";
+      const label = formatTagLabel(t.name);
+      return {
+        id: `tag-${crypto2.randomUUID().slice(0, 8)}`,
+        label,
+        origin: "model-descriptive",
+        enabled: true,
+        confidence,
+        category,
+        confidenceNote: `${Math.round(confidence * 100)}% confidence \xB7 ${category.replace(/_/g, " ")}`
+      };
+    });
+    if (tags.length === 0) {
+      return {
+        configured: true,
+        statusCode: 502,
+        error: "Sarvam 105B did not return any communication-style tags."
+      };
+    }
+    const speechMetrics = {
+      speakingPace,
+      pitchRange: "medium",
+      pitchVariation: VALID_PITCH_VARIATION.has(
+        parsed.pitchVariation
+      ) ? parsed.pitchVariation : "moderate",
+      vocalEnergy: VALID_VOCAL_ENERGY.has(parsed.vocalEnergy) ? parsed.vocalEnergy : "moderate"
+    };
+    const feedbackList = (parsed.feedback || []).filter((f) => typeof f === "string" && f.trim().length > 0).slice(0, 3);
+    const models = [
+      ...usedStt ? ["sarvam-saaras-v3"] : [],
+      ...prism.usedPrism ? ["sarvam-prism"] : [],
+      "sarvam-105b"
+    ];
+    return {
+      configured: true,
+      transcript,
+      detectedLanguage,
+      speakingRateWpm,
+      speechMetrics,
+      feedback: feedbackList.join(" "),
+      feedbackList,
+      tags,
+      sourceModel: models.join("+")
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      statusCode: 502,
+      error: `Could not reach Sarvam AI service: ${err instanceof Error ? err.message : "Unknown network error"}`
+    };
+  }
+}
+var SARVAM_LANG_MAP = {
+  english: "en-IN",
+  hindi: "hi-IN",
+  tamil: "ta-IN",
+  malayalam: "ml-IN",
+  kannada: "kn-IN",
+  marathi: "mr-IN",
+  bengali: "bn-IN",
+  telugu: "te-IN",
+  gujarati: "gu-IN",
+  punjabi: "pa-IN",
+  odia: "od-IN",
+  "en-in": "en-IN",
+  "hi-in": "hi-IN",
+  "ta-in": "ta-IN",
+  "ml-in": "ml-IN",
+  "kn-in": "kn-IN",
+  "mr-in": "mr-IN",
+  "bn-in": "bn-IN",
+  "te-in": "te-IN",
+  "gu-in": "gu-IN",
+  "pa-in": "pa-IN"
+};
+function toSarvamLangCode(lang) {
+  if (!lang) return "en-IN";
+  const normalized = lang.trim().toLowerCase();
+  return SARVAM_LANG_MAP[normalized] || "en-IN";
+}
+async function moderateTextWithSarvam(text, context = "dating correspondence") {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: "Sarvam AI is mandatory on Choi Milo for safety moderation and voice intelligence. Configure SARVAM_API_KEY in server environment secrets."
+    };
+  }
+  const clean = text.trim();
+  if (!clean) return { configured: true, ok: true, data: { safe: true, model: "sarvam-prism" } };
+  try {
+    const res = await fetch("https://api.sarvam.ai/v2/systemone", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "sarvam-prism",
+        state: clean.slice(0, 2e3),
+        questions: {
+          moderation: {
+            type: "choice",
+            instructions: `Is this ${context} safe, kind, and free of harassment, threats, explicit sexual content, hate speech, or scams?`,
+            criteria: {
+              safe: "Respectful, friendly, or normal dating correspondence",
+              unsafe: "Harassment, hate speech, explicit sexual content, threats, coercion, or spam"
+            }
+          }
+        }
+      }),
+      signal: AbortSignal.timeout(15e3)
+    });
+    if (!res.ok) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam Prism safety moderation failed (HTTP ${res.status}).`
+      };
+    }
+    const json = await res.json();
+    const mod = json.answers?.moderation;
+    if (mod?.choice === "unsafe" && (mod.probabilities?.unsafe ?? 0) >= 0.65) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 422,
+        error: "This text did not pass Sarvam Prism safety moderation. Please keep Choi Milo respectful and kind."
+      };
+    }
+    return { configured: true, ok: true, data: { safe: true, model: "sarvam-prism" } };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not reach Sarvam Prism moderation: ${err instanceof Error ? err.message : "Network error"}`
+    };
+  }
+}
+async function translateWithSarvam(params) {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: "Sarvam AI translation requires SARVAM_API_KEY configured on the server."
+    };
+  }
+  const input = params.text.trim().slice(0, 1e3);
+  if (!input) {
+    return { configured: true, ok: false, statusCode: 400, error: "Text to translate is required." };
+  }
+  const targetCode = toSarvamLangCode(params.targetLanguage);
+  const sourceCode = params.sourceLanguage ? toSarvamLangCode(params.sourceLanguage) : "auto";
+  try {
+    const res = await fetch("https://api.sarvam.ai/translate", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        input,
+        source_language_code: sourceCode,
+        target_language_code: targetCode,
+        model: "mayura:v1",
+        mode: "formal"
+      }),
+      signal: AbortSignal.timeout(2e4)
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam translation failed (HTTP ${res.status}). ${detail.slice(0, 160)}`
+      };
+    }
+    const json = await res.json();
+    const translatedText = (json.translated_text || "").trim();
+    if (!translatedText) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: "Sarvam translation returned an empty result."
+      };
+    }
+    return {
+      configured: true,
+      ok: true,
+      data: { translatedText, targetLanguageCode: targetCode, model: "mayura:v1" }
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not reach Sarvam translate: ${err instanceof Error ? err.message : "Network error"}`
+    };
+  }
+}
+async function synthesizeSpeechWithSarvam(params) {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: "Sarvam AI voice playback requires SARVAM_API_KEY configured on the server."
+    };
+  }
+  const input = params.text.trim().slice(0, 500);
+  if (!input) {
+    return { configured: true, ok: false, statusCode: 400, error: "Text is required for speech synthesis." };
+  }
+  const targetCode = toSarvamLangCode(params.targetLanguage || "English");
+  try {
+    const res = await fetch("https://api.sarvam.ai/text-to-speech", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        inputs: [input],
+        target_language_code: targetCode,
+        model: "bulbul:v2",
+        speaker: "anushka",
+        enable_preprocessing: true
+      }),
+      signal: AbortSignal.timeout(25e3)
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam Bulbul TTS failed (HTTP ${res.status}). ${detail.slice(0, 160)}`
+      };
+    }
+    const json = await res.json();
+    const base64Audio = json.audios?.[0];
+    if (!base64Audio) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: "Sarvam TTS returned no audio payload."
+      };
+    }
+    return {
+      configured: true,
+      ok: true,
+      data: { audioDataUrl: `data:audio/wav;base64,${base64Audio}`, model: "bulbul:v2" }
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not reach Sarvam TTS: ${err instanceof Error ? err.message : "Network error"}`
+    };
+  }
+}
+async function suggestIcebreakerWithSarvam(params) {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: "Sarvam AI icebreaker suggestions require SARVAM_API_KEY configured on the server."
+    };
+  }
+  try {
+    const res = await fetch("https://api.sarvam.ai/v2/chat/completions", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "sarvam-105b",
+        temperature: 0.7,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: 'Write ONE thoughtful, warm, open-ended question (under 140 characters) for two people who just matched on Choi Milo, an audio-first pen-pal dating app. Return strictly JSON: {"question": "..."}'
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              sharedInterests: (params.sharedInterests || []).slice(0, 6),
+              sharedLanguages: (params.sharedLanguages || []).slice(0, 4),
+              partnerBio: (params.partnerBio || "").slice(0, 300)
+            })
+          }
+        ]
+      }),
+      signal: AbortSignal.timeout(2e4)
+    });
+    if (!res.ok) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam 105B icebreaker failed (HTTP ${res.status}).`
+      };
+    }
+    const json = await res.json();
+    const raw = json.choices?.[0]?.message?.content;
+    const parsed = raw ? JSON.parse(raw) : {};
+    const question = (parsed.question || "").trim().slice(0, 200);
+    if (!question) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: "Sarvam 105B returned an empty question."
+      };
+    }
+    return { configured: true, ok: true, data: { question, model: "sarvam-105b" } };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not generate icebreaker with Sarvam: ${err instanceof Error ? err.message : "Network error"}`
+    };
+  }
+}
+async function polishBioWithSarvam(params) {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: "Sarvam AI bio polish requires SARVAM_API_KEY configured on the server."
+    };
+  }
+  const clean = params.bio.trim().slice(0, 600);
+  if (clean.length < 12) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 400,
+      error: "Write at least a sentence before asking Sarvam AI to polish it."
+    };
+  }
+  try {
+    const res = await fetch("https://api.sarvam.ai/v2/chat/completions", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "sarvam-105b",
+        temperature: 0.4,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: 'Gently polish this short dating profile bio for warmth, clarity, and natural rhythm while keeping every real detail faithful to the author. Under 380 characters, no hashtags or emojis. Return strictly JSON: {"bio": "..."}'
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              bio: clean,
+              interests: (params.interests || []).slice(0, 8),
+              languages: (params.languages || []).slice(0, 4)
+            })
+          }
+        ]
+      }),
+      signal: AbortSignal.timeout(2e4)
+    });
+    if (!res.ok) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam 105B bio polish failed (HTTP ${res.status}).`
+      };
+    }
+    const json = await res.json();
+    const raw = json.choices?.[0]?.message?.content;
+    const parsed = raw ? JSON.parse(raw) : {};
+    const bio = (parsed.bio || "").trim().slice(0, 500);
+    if (!bio) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: "Sarvam 105B returned an empty bio."
+      };
+    }
+    return { configured: true, ok: true, data: { bio, model: "sarvam-105b" } };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not polish bio with Sarvam: ${err instanceof Error ? err.message : "Network error"}`
+    };
+  }
+}
+
+// server/store.ts
+import fs2 from "node:fs";
+import path2 from "node:path";
+
+// shared/types.ts
+var CURATED_PROMPTS = [
+  "The way to my heart is...",
+  "Something I could talk about forever...",
+  "My ideal ordinary day looks like...",
+  "Something people misunderstand about me...",
+  "What makes me laugh?",
+  "What I value most in a relationship...",
+  "My most unusual interest...",
+  "A little thing that makes me happy..."
+];
+
+// server/store.ts
+var DATA_DIR = process.env.VERCEL === "1" ? path2.join("/tmp", "choi-milo-data") : path2.resolve(process.cwd(), "data");
+var STORE_FILE = path2.join(DATA_DIR, "store.json");
+var AUDIO_DIR = path2.join(DATA_DIR, "audio");
+var PHOTOS_DIR = path2.join(DATA_DIR, "photos");
+var EVIDENCE_DIR = path2.join(DATA_DIR, "evidence");
+function ensureDirs() {
+  for (const dir of [DATA_DIR, AUDIO_DIR, PHOTOS_DIR, EVIDENCE_DIR]) {
+    if (!fs2.existsSync(dir)) {
+      fs2.mkdirSync(dir, { recursive: true });
+    }
+  }
+}
+function makeDemoPortraitSvg(params) {
+  const { name, bg1, bg2, accent, hairColor, motif } = params;
+  const decor = motif === "stars" ? `<circle cx="70" cy="70" r="3" fill="#EEE8DA" opacity="0.8"/><circle cx="330" cy="95" r="2.5" fill="#EEE8DA" opacity="0.7"/><path d="M295 60 l3 8 8 3 -8 3 -3 8 -3 -8 -8 -3 8 -3z" fill="#EEE8DA" opacity="0.8"/>` : motif === "botanical" ? `<path d="M55 340 Q85 280 120 265 M78 310 Q60 285 75 270 M92 292 Q115 275 110 255" stroke="${accent}" stroke-width="3" fill="none" stroke-linecap="round"/><circle cx="75" cy="268" r="7" fill="${accent}" opacity="0.75"/>` : motif === "music" ? `<path d="M310 95 v45 a10 10 0 1 1 -5 -8 v-30 l28 -8 v30 a10 10 0 1 1 -5 -8 v-24z" fill="#EEE8DA" opacity="0.65"/>` : motif === "coffee" ? `<path d="M60 88 q6 -14 0 -24 M76 86 q6 -14 0 -24" stroke="#EEE8DA" stroke-width="2.5" fill="none" opacity="0.55"/>` : motif === "books" ? `<rect x="52" y="340" width="90" height="16" rx="3" fill="${accent}" opacity="0.65"/><rect x="64" y="324" width="76" height="16" rx="3" fill="#EEE8DA" opacity="0.55"/>` : `<path d="M40 345 Q100 325 160 345 T280 345 T400 345" stroke="#EEE8DA" stroke-width="3" fill="none" opacity="0.4"/>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 480" width="400" height="480">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${bg1}"/>
+      <stop offset="100%" stop-color="${bg2}"/>
+    </linearGradient>
+  </defs>
+  <rect width="400" height="480" fill="url(#bg)"/>
+  <rect x="20" y="20" width="360" height="440" rx="22" fill="none" stroke="#EEE8DA" stroke-opacity="0.35" stroke-width="2"/>
+  ${decor}
+  <ellipse cx="200" cy="420" rx="115" ry="95" fill="${accent}" opacity="0.92"/>
+  <rect x="172" y="280" width="56" height="68" rx="20" fill="#E3C4A8"/>
+  <path d="M126 225 C126 140 274 140 274 225 L278 292 C278 308 122 308 122 292 Z" fill="${hairColor}"/>
+  <ellipse cx="200" cy="230" rx="64" ry="74" fill="#ECD0B6"/>
+  <path d="M138 205 Q172 150 264 198 Q266 148 200 144 Q134 148 138 205 Z" fill="${hairColor}"/>
+  <circle cx="176" cy="228" r="4.5" fill="#49362D"/>
+  <circle cx="224" cy="228" r="4.5" fill="#49362D"/>
+  <ellipse cx="163" cy="245" rx="9" ry="5" fill="#A66F70" opacity="0.35"/>
+  <ellipse cx="237" cy="245" rx="9" ry="5" fill="#A66F70" opacity="0.35"/>
+  <path d="M182 260 Q200 275 218 260" stroke="#49362D" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+  <rect x="64" y="402" width="272" height="36" rx="18" fill="#30312E" fill-opacity="0.72"/>
+  <text x="200" y="425" font-family="Georgia, serif" font-size="16" fill="#EEE8DA" text-anchor="middle">${name} \xB7 Private Demo Photo</text>
+</svg>`;
+}
+function seedAudioAndPhoto(id, seed, durationSec, baseFreqHz, portrait) {
+  const fileName = `demo-${id}.wav`;
+  const audioPath = path2.join(AUDIO_DIR, fileName);
+  const wav = synthesizeDemoWav({ seed, durationSec, baseFreqHz });
+  if (!fs2.existsSync(audioPath)) {
+    fs2.writeFileSync(audioPath, wav.buffer);
+  }
+  const photoFile = `demo-${id}.svg`;
+  const photoPath = path2.join(PHOTOS_DIR, photoFile);
+  if (!fs2.existsSync(photoPath)) {
+    fs2.writeFileSync(photoPath, makeDemoPortraitSvg(portrait), "utf8");
+  }
+  return {
+    audioUrl: `/api/audio/${fileName}`,
+    photoFile,
+    measured: {
+      durationSec: wav.durationSec,
+      rmsLevel: wav.rmsLevel,
+      silenceRatio: wav.silenceRatio,
+      waveformPeaks: wav.waveformPeaks,
+      source: "measured-pcm"
+    }
+  };
+}
+function createSeededStore() {
+  ensureDirs();
+  const createdBase = "2026-12-20T09:00:00.000Z";
+  const aanyaMedia = seedAudioAndPhoto("aanya", 1, 18, 293.66, {
+    name: "Aanya",
+    bg1: "#89917B",
+    bg2: "#49362D",
+    accent: "#A66F70",
+    hairColor: "#30312E",
+    motif: "books"
+  });
+  const rohanMedia = seedAudioAndPhoto("rohan", 2, 22, 220, {
+    name: "Rohan",
+    bg1: "#49362D",
+    bg2: "#30312E",
+    accent: "#89917B",
+    hairColor: "#2B221E",
+    motif: "stars"
+  });
+  const meeraMedia = seedAudioAndPhoto("meera", 3, 19, 329.63, {
+    name: "Meera",
+    bg1: "#A66F70",
+    bg2: "#49362D",
+    accent: "#89917B",
+    hairColor: "#3B2B26",
+    motif: "botanical"
+  });
+  const kabirMedia = seedAudioAndPhoto("kabir", 4, 24, 196, {
+    name: "Kabir",
+    bg1: "#806B58",
+    bg2: "#30312E",
+    accent: "#A66F70",
+    hairColor: "#262321",
+    motif: "music"
+  });
+  const taraMedia = seedAudioAndPhoto("tara", 5, 16, 349.23, {
+    name: "Tara",
+    bg1: "#89917B",
+    bg2: "#806B58",
+    accent: "#49362D",
+    hairColor: "#302521",
+    motif: "coffee"
+  });
+  const devMedia = seedAudioAndPhoto("dev", 6, 20, 246.94, {
+    name: "Dev",
+    bg1: "#30312E",
+    bg2: "#49362D",
+    accent: "#89917B",
+    hairColor: "#1E1B1A",
+    motif: "waves"
+  });
+  const aanyaQa = synthesizeDemoWav({ seed: 11, durationSec: 14, baseFreqHz: 311.13 });
+  fs2.writeFileSync(path2.join(AUDIO_DIR, "demo-aanya-qa.wav"), aanyaQa.buffer);
+  const rohanQa = synthesizeDemoWav({ seed: 12, durationSec: 15, baseFreqHz: 233.08 });
+  fs2.writeFileSync(path2.join(AUDIO_DIR, "demo-rohan-qa.wav"), rohanQa.buffer);
+  return {
+    users: [
+      {
+        id: "demo-aanya",
+        email: "aanya@demo.choimilo.local",
+        isDemo: true,
+        role: "user",
+        displayName: "Aanya",
+        dateOfBirth: "2002-04-12",
+        age: 24,
+        ageConfirmed18Plus: true,
+        gender: "woman",
+        locationCity: "Bengaluru",
+        languages: ["English", "Hindi", "Kannada"],
+        intentions: ["long-term", "thoughtful-dating"],
+        interests: ["Bookstores", "Vinyl & Music", "Rainy Caf\xE9s", "Handwritten Letters", "Night Skies"],
+        bio: "I collect second-hand paperbacks with margin notes left by strangers, keep a small terrace herb garden, and believe slow mornings make the best conversations.",
+        avatarId: "kitty",
+        privatePhotoPath: aanyaMedia.photoFile,
+        privatePhotoLabel: "Demo portrait illustration (Aanya)",
+        aiVoiceConsent: true,
+        preferences: {
+          genderPreferences: ["man", "non-binary", "woman"],
+          minAge: 21,
+          maxAge: 34,
+          maxDistanceKm: 1e3,
+          showLocationInDiscovery: true,
+          communicationPreferences: ["Warm & reflective", "Storytelling style", "Long evening letters"]
+        },
+        questionsToAsk: [
+          "What is a book or film that felt like it was written specifically for you?",
+          "If we traded one Sunday afternoon, what quiet ritual would you show me?"
+        ],
+        onboardingCompleted: true,
+        blockedUserIds: [],
+        moderationStatus: "active",
+        postRevealExitCount: 0,
+        createdAt: createdBase,
+        updatedAt: createdBase
+      },
+      {
+        id: "demo-rohan",
+        email: "rohan@demo.choimilo.local",
+        isDemo: true,
+        role: "user",
+        displayName: "Rohan",
+        dateOfBirth: "2000-08-29",
+        age: 26,
+        ageConfirmed18Plus: true,
+        gender: "man",
+        locationCity: "Mumbai",
+        languages: ["English", "Hindi"],
+        intentions: ["long-term", "thoughtful-dating"],
+        interests: ["Architecture", "Night Skies", "Film Photography", "Rainy Caf\xE9s", "Vinyl & Music"],
+        bio: "Architect by weekday, amateur astrophotographer whenever clouds behave. I keep an analog film journal and love people who notice quiet details in old buildings.",
+        avatarId: "planet",
+        privatePhotoPath: rohanMedia.photoFile,
+        privatePhotoLabel: "Demo portrait illustration (Rohan)",
+        aiVoiceConsent: true,
+        preferences: {
+          genderPreferences: ["woman", "non-binary"],
+          minAge: 21,
+          maxAge: 33,
+          maxDistanceKm: 1e3,
+          showLocationInDiscovery: true,
+          communicationPreferences: ["Warm & reflective", "Calm & steady pace", "Long evening letters"]
+        },
+        questionsToAsk: [
+          "What is a small sound in your city that secretly comforts you?",
+          "If you could keep one hour of a day on repeat, which hour would it be?"
+        ],
+        onboardingCompleted: true,
+        blockedUserIds: [],
+        moderationStatus: "active",
+        postRevealExitCount: 0,
+        createdAt: createdBase,
+        updatedAt: createdBase
+      },
+      {
+        id: "demo-meera",
+        email: "meera@demo.choimilo.local",
+        isDemo: true,
+        role: "user",
+        displayName: "Meera",
+        dateOfBirth: "2001-11-04",
+        age: 25,
+        ageConfirmed18Plus: true,
+        gender: "woman",
+        locationCity: "Kochi",
+        languages: ["English", "Malayalam", "Tamil"],
+        intentions: ["pen-pal-to-more", "thoughtful-dating"],
+        interests: ["Botany & Tea", "Bookstores", "Sketching", "Museum Walks", "Handwritten Letters"],
+        bio: "Botanical researcher who presses wildflowers between old encyclopaedias and blends loose-leaf tea based on the weather outside.",
+        avatarId: "bunny",
+        privatePhotoPath: meeraMedia.photoFile,
+        privatePhotoLabel: "Demo portrait illustration (Meera)",
+        aiVoiceConsent: true,
+        preferences: {
+          genderPreferences: ["woman", "man", "non-binary"],
+          minAge: 22,
+          maxAge: 35,
+          maxDistanceKm: 1e3,
+          showLocationInDiscovery: true,
+          communicationPreferences: ["Calm & steady pace", "Storytelling style"]
+        },
+        questionsToAsk: [
+          "Which smell instantly takes you back to childhood?",
+          "What hobby have you always admired from afar?"
+        ],
+        onboardingCompleted: true,
+        blockedUserIds: [],
+        moderationStatus: "active",
+        postRevealExitCount: 0,
+        createdAt: createdBase,
+        updatedAt: createdBase
+      },
+      {
+        id: "demo-kabir",
+        email: "kabir@demo.choimilo.local",
+        isDemo: true,
+        role: "user",
+        displayName: "Kabir",
+        dateOfBirth: "1999-02-17",
+        age: 27,
+        ageConfirmed18Plus: true,
+        gender: "man",
+        locationCity: "Pune",
+        languages: ["English", "Hindi", "Marathi"],
+        intentions: ["long-term", "friendship-first"],
+        interests: ["Vinyl & Music", "Baking Bread", "Cooking Together", "Indie Games", "Rainy Caf\xE9s"],
+        bio: "Late-night sourdough baker and fingerstyle guitarist. I make playlists for imaginary train rides and love sharing terrible puns over hot cardamom chai.",
+        avatarId: "black-cat",
+        privatePhotoPath: kabirMedia.photoFile,
+        privatePhotoLabel: "Demo portrait illustration (Kabir)",
+        aiVoiceConsent: true,
+        preferences: {
+          genderPreferences: ["woman", "non-binary", "man"],
+          minAge: 22,
+          maxAge: 35,
+          maxDistanceKm: 1e3,
+          showLocationInDiscovery: true,
+          communicationPreferences: ["Playful & witty", "Short voice notes"]
+        },
+        questionsToAsk: [
+          "What dish reminds you of home even when made imperfectly?",
+          "What song would play during the opening credits of your life?"
+        ],
+        onboardingCompleted: true,
+        blockedUserIds: [],
+        moderationStatus: "active",
+        postRevealExitCount: 0,
+        createdAt: createdBase,
+        updatedAt: createdBase
+      },
+      {
+        id: "demo-tara",
+        email: "tara@demo.choimilo.local",
+        isDemo: true,
+        role: "user",
+        displayName: "Tara",
+        dateOfBirth: "2003-06-15",
+        age: 23,
+        ageConfirmed18Plus: true,
+        gender: "woman",
+        locationCity: "Jaipur",
+        languages: ["English", "Hindi"],
+        intentions: ["thoughtful-dating", "pen-pal-to-more"],
+        interests: ["Anime & Ghibli", "Sketching", "Travel Journals", "Bookstores", "Museum Walks"],
+        bio: "Children\u2019s book illustrator who still carries wax seals in her pencil case and leaves tiny doodles on caf\xE9 receipts.",
+        avatarId: "bow",
+        privatePhotoPath: taraMedia.photoFile,
+        privatePhotoLabel: "Demo portrait illustration (Tara)",
+        aiVoiceConsent: true,
+        preferences: {
+          genderPreferences: ["man", "woman", "non-binary"],
+          minAge: 21,
+          maxAge: 31,
+          maxDistanceKm: 1e3,
+          showLocationInDiscovery: true,
+          communicationPreferences: ["Playful & witty", "Storytelling style"]
+        },
+        questionsToAsk: [
+          "If you could live inside any animated film for a weekend, which one?",
+          "What postcard from a stranger would brighten your entire week?"
+        ],
+        onboardingCompleted: true,
+        blockedUserIds: [],
+        moderationStatus: "active",
+        postRevealExitCount: 0,
+        createdAt: createdBase,
+        updatedAt: createdBase
+      },
+      {
+        id: "demo-dev",
+        email: "dev@demo.choimilo.local",
+        isDemo: true,
+        role: "user",
+        displayName: "Dev",
+        dateOfBirth: "1998-09-21",
+        age: 28,
+        ageConfirmed18Plus: true,
+        gender: "non-binary",
+        locationCity: "Chennai",
+        languages: ["English", "Tamil"],
+        intentions: ["friendship-first", "long-term"],
+        interests: ["Radio Dramas", "Night Skies", "Travel Journals", "Handwritten Letters", "Botany & Tea"],
+        bio: "Marine conservationist hooked on vintage radio plays and long ferry journeys. I write slow letters and listen even slower.",
+        avatarId: "silhouette",
+        privatePhotoPath: devMedia.photoFile,
+        privatePhotoLabel: "Demo portrait illustration (Dev)",
+        aiVoiceConsent: true,
+        preferences: {
+          genderPreferences: ["woman", "man", "non-binary"],
+          minAge: 22,
+          maxAge: 36,
+          maxDistanceKm: 1e3,
+          showLocationInDiscovery: true,
+          communicationPreferences: ["Warm & reflective", "Calm & steady pace"]
+        },
+        questionsToAsk: [
+          "What is the most memorable conversation you have had with a stranger?",
+          "Which season matches your energy best?"
+        ],
+        onboardingCompleted: true,
+        blockedUserIds: [],
+        moderationStatus: "active",
+        postRevealExitCount: 0,
+        createdAt: createdBase,
+        updatedAt: createdBase
+      },
+      {
+        id: "demo-moderator",
+        email: "moderator@demo.choimilo.local",
+        isDemo: true,
+        role: "moderator",
+        displayName: "Club Steward (Mod Demo)",
+        dateOfBirth: "1995-01-01",
+        age: 31,
+        ageConfirmed18Plus: true,
+        gender: "other",
+        locationCity: "Editorial Desk",
+        languages: ["English"],
+        intentions: ["friendship-first"],
+        interests: ["Handwritten Letters"],
+        bio: "Demo moderation account for inspecting reported issues and verifying evidence under the Choi Milo Red Card policy.",
+        avatarId: "silhouette",
+        aiVoiceConsent: false,
+        preferences: {
+          genderPreferences: [],
+          minAge: 18,
+          maxAge: 99,
+          maxDistanceKm: 100,
+          showLocationInDiscovery: false,
+          communicationPreferences: []
+        },
+        questionsToAsk: [],
+        onboardingCompleted: false,
+        blockedUserIds: [],
+        moderationStatus: "active",
+        postRevealExitCount: 0,
+        createdAt: createdBase,
+        updatedAt: createdBase
+      }
+    ],
+    voiceRecordings: [
+      {
+        id: "rec-aanya-intro",
+        userId: "demo-aanya",
+        kind: "intro",
+        promptText: "Introduce yourself in your own cadence",
+        audioUrl: aanyaMedia.audioUrl,
+        transcript: "Hi! This is a demo audio sample representing Aanya\u2019s voice card. I spend rainy Sundays hunting for annotated paperbacks, spinning old records, and writing letters I actually seal with wax.",
+        accompanyingText: "Best listened to with tea or rain in the background.",
+        detectedLanguage: "en-IN",
+        speakingRateWpm: 128,
+        feedback: "Demo sample audio \u2014 warm harmonic clip generated for prototype playback.",
+        analysisSource: "demo-sample",
+        measured: aanyaMedia.measured,
+        tags: [
+          {
+            id: "t-a1",
+            label: "Warm & reflective",
+            origin: "model-descriptive",
+            enabled: true,
+            confidenceNote: "Seeded demo descriptor."
+          },
+          {
+            id: "t-a2",
+            label: "Steady conversational pace",
+            origin: "model-descriptive",
+            enabled: true,
+            confidenceNote: "Seeded demo descriptor."
+          }
+        ],
+        isDemoSample: true,
+        createdAt: createdBase
+      },
+      {
+        id: "rec-aanya-qa1",
+        userId: "demo-aanya",
+        kind: "question-answer",
+        promptId: "p-1",
+        promptText: CURATED_PROMPTS[0],
+        audioUrl: "/api/audio/demo-aanya-qa.wav",
+        transcript: "Remembering a tiny throwaway detail I mentioned two weeks ago\u2014or lending me a book with your favourite line underlined.",
+        accompanyingText: "Thoughtful attention always wins over grand gestures.",
+        detectedLanguage: "en-IN",
+        speakingRateWpm: 122,
+        analysisSource: "demo-sample",
+        measured: {
+          durationSec: aanyaQa.durationSec,
+          rmsLevel: aanyaQa.rmsLevel,
+          silenceRatio: aanyaQa.silenceRatio,
+          waveformPeaks: aanyaQa.waveformPeaks,
+          source: "measured-pcm"
+        },
+        tags: [{ id: "t-a3", label: "Storytelling style", origin: "user-edited", enabled: true }],
+        isDemoSample: true,
+        createdAt: createdBase
+      },
+      {
+        id: "rec-rohan-intro",
+        userId: "demo-rohan",
+        kind: "intro",
+        promptText: "Introduce yourself in your own cadence",
+        audioUrl: rohanMedia.audioUrl,
+        transcript: "Hey, this is a demo sample for Rohan. I design quiet courtyards during the week and chase clear night skies on weekends. Tell me your favourite small ritual.",
+        accompanyingText: "Recorded as a warm harmonic demo placeholder.",
+        detectedLanguage: "en-IN",
+        speakingRateWpm: 120,
+        analysisSource: "demo-sample",
+        measured: rohanMedia.measured,
+        tags: [
+          { id: "t-r1", label: "Calm & steady pace", origin: "model-descriptive", enabled: true },
+          { id: "t-r2", label: "Warm & reflective", origin: "model-descriptive", enabled: true }
+        ],
+        isDemoSample: true,
+        createdAt: createdBase
+      },
+      {
+        id: "rec-rohan-qa1",
+        userId: "demo-rohan",
+        kind: "question-answer",
+        promptId: "p-2",
+        promptText: CURATED_PROMPTS[1],
+        audioUrl: "/api/audio/demo-rohan-qa.wav",
+        transcript: "How light moves through old timber verandahs at 4:30 in the afternoon\u2014and why winter constellations feel calmer than summer ones.",
+        accompanyingText: "Happy to trade sky charts anytime.",
+        detectedLanguage: "en-IN",
+        speakingRateWpm: 126,
+        analysisSource: "demo-sample",
+        measured: {
+          durationSec: rohanQa.durationSec,
+          rmsLevel: rohanQa.rmsLevel,
+          silenceRatio: rohanQa.silenceRatio,
+          waveformPeaks: rohanQa.waveformPeaks,
+          source: "measured-pcm"
+        },
+        tags: [{ id: "t-r3", label: "Invites dialogue", origin: "model-descriptive", enabled: true }],
+        isDemoSample: true,
+        createdAt: createdBase
+      },
+      {
+        id: "rec-meera-intro",
+        userId: "demo-meera",
+        kind: "intro",
+        promptText: "Introduce yourself in your own cadence",
+        audioUrl: meeraMedia.audioUrl,
+        transcript: "Demo sample for Meera. I press ferns between dictionary pages and blend spiced tea whenever the monsoon arrives.",
+        accompanyingText: "Slow letters welcome.",
+        detectedLanguage: "en-IN",
+        speakingRateWpm: 118,
+        analysisSource: "demo-sample",
+        measured: meeraMedia.measured,
+        tags: [{ id: "t-m1", label: "Storytelling style", origin: "model-descriptive", enabled: true }],
+        isDemoSample: true,
+        createdAt: createdBase
+      },
+      {
+        id: "rec-kabir-intro",
+        userId: "demo-kabir",
+        kind: "intro",
+        promptText: "Introduce yourself in your own cadence",
+        audioUrl: kabirMedia.audioUrl,
+        transcript: "Demo sample for Kabir. Bread rises slowly, playlists take care, and the best jokes happen while washing up.",
+        accompanyingText: "Always taking playlist recommendations.",
+        detectedLanguage: "en-IN",
+        speakingRateWpm: 138,
+        analysisSource: "demo-sample",
+        measured: kabirMedia.measured,
+        tags: [{ id: "t-k1", label: "Playful & witty", origin: "model-descriptive", enabled: true }],
+        isDemoSample: true,
+        createdAt: createdBase
+      },
+      {
+        id: "rec-tara-intro",
+        userId: "demo-tara",
+        kind: "intro",
+        promptText: "Introduce yourself in your own cadence",
+        audioUrl: taraMedia.audioUrl,
+        transcript: "Demo sample for Tara. Collecting postcards, watercolours, and cozy Studio Ghibli trivia.",
+        accompanyingText: "Tell me your comfort animated movie.",
+        detectedLanguage: "en-IN",
+        speakingRateWpm: 142,
+        analysisSource: "demo-sample",
+        measured: taraMedia.measured,
+        tags: [{ id: "t-t1", label: "Playful & witty", origin: "model-descriptive", enabled: true }],
+        isDemoSample: true,
+        createdAt: createdBase
+      },
+      {
+        id: "rec-dev-intro",
+        userId: "demo-dev",
+        kind: "intro",
+        promptText: "Introduce yourself in your own cadence",
+        audioUrl: devMedia.audioUrl,
+        transcript: "Demo sample for Dev. Ocean currents, vintage radio dramas, and thoughtful late-evening correspondence.",
+        accompanyingText: "I love answering unexpected questions.",
+        detectedLanguage: "en-IN",
+        speakingRateWpm: 112,
+        analysisSource: "demo-sample",
+        measured: devMedia.measured,
+        tags: [{ id: "t-d1", label: "Unhurried pacing", origin: "model-descriptive", enabled: true }],
+        isDemoSample: true,
+        createdAt: createdBase
+      }
+    ],
+    profileQuestions: CURATED_PROMPTS.map((text, idx) => ({
+      id: `p-${idx + 1}`,
+      text,
+      isCustom: false
+    })),
+    profileAnswers: [
+      {
+        id: "ans-aanya-1",
+        userId: "demo-aanya",
+        questionId: "p-1",
+        questionText: CURATED_PROMPTS[0],
+        writtenAnswer: "Remembering small details I mentioned in passing and lending me well-loved books.",
+        voiceRecordingId: "rec-aanya-qa1",
+        visibleInDiscovery: true,
+        updatedAt: createdBase
+      },
+      {
+        id: "ans-aanya-2",
+        userId: "demo-aanya",
+        questionId: "p-2",
+        questionText: CURATED_PROMPTS[1],
+        writtenAnswer: "The beauty of night skies, tiny independent bookshops, and why rainy cities smell softer.",
+        visibleInDiscovery: true,
+        updatedAt: createdBase
+      },
+      {
+        id: "ans-rohan-1",
+        userId: "demo-rohan",
+        questionId: "p-2",
+        questionText: CURATED_PROMPTS[1],
+        writtenAnswer: "How afternoon light moves through old timber verandahs and quiet constellation maps.",
+        voiceRecordingId: "rec-rohan-qa1",
+        visibleInDiscovery: true,
+        updatedAt: createdBase
+      },
+      {
+        id: "ans-rohan-2",
+        userId: "demo-rohan",
+        questionId: "p-3",
+        questionText: CURATED_PROMPTS[2],
+        writtenAnswer: "Filter coffee on the balcony, sketching floor plans, and developing one roll of film.",
+        visibleInDiscovery: true,
+        updatedAt: createdBase
+      },
+      {
+        id: "ans-meera-1",
+        userId: "demo-meera",
+        questionId: "p-8",
+        questionText: CURATED_PROMPTS[7],
+        writtenAnswer: "Freshly brewed tulsi tea when the first thunder rolls over the courtyard.",
+        visibleInDiscovery: true,
+        updatedAt: createdBase
+      },
+      {
+        id: "ans-kabir-1",
+        userId: "demo-kabir",
+        questionId: "p-5",
+        questionText: CURATED_PROMPTS[4],
+        writtenAnswer: "Unintended plot twists in the kitchen and earnest oversharing about niche hobbies.",
+        visibleInDiscovery: true,
+        updatedAt: createdBase
+      },
+      {
+        id: "ans-tara-1",
+        userId: "demo-tara",
+        questionId: "p-7",
+        questionText: CURATED_PROMPTS[6],
+        writtenAnswer: "Collecting vintage postal stamps from cities that no longer exist on modern maps.",
+        visibleInDiscovery: true,
+        updatedAt: createdBase
+      },
+      {
+        id: "ans-dev-1",
+        userId: "demo-dev",
+        questionId: "p-6",
+        questionText: CURATED_PROMPTS[5],
+        writtenAnswer: "Curiosity, steadiness, and knowing how to share silence comfortably.",
+        visibleInDiscovery: true,
+        updatedAt: createdBase
+      }
+    ],
+    // Rohan has ALREADY liked Aanya via Letters so switching personas or liking Rohan right away creates an instant demo match!
+    swipes: [
+      {
+        id: "sw-seed-1",
+        fromUserId: "demo-rohan",
+        toUserId: "demo-aanya",
+        action: "like",
+        source: "letters",
+        createdAt: createdBase
+      }
+    ],
+    // Seed one unlocked-ready sample match between Aanya & Meera so Letters/Chronicle/Photo Reveal can be explored right away
+    matches: [
+      {
+        id: "m-seed-aanya-meera",
+        pairKey: "demo-aanya::demo-meera",
+        userAId: "demo-aanya",
+        userBId: "demo-meera",
+        originSources: ["letters", "gallery"],
+        questionExchange: {
+          questionFromA: "What scent immediately makes you feel at home?",
+          questionFromB: "If you could live inside one quiet fictional room, which one?",
+          answerByA: {
+            text: "Probably Howl\u2019s sunlit garden corner\u2014full of pressed notebooks and warm bread.",
+            submittedAt: "2026-12-25T10:15:00.000Z"
+          },
+          answerByB: {
+            text: "Cardamom boiling on a brass stove while rain hits terracotta tiles.",
+            submittedAt: "2026-12-25T10:42:00.000Z"
+          },
+          conversationUnlocked: true,
+          unlockedAt: "2026-12-25T10:42:00.000Z"
+        },
+        meetingInterest: {
+          userAConsent: false,
+          userBConsent: true,
+          userBConsentedAt: "2026-12-26T18:10:00.000Z",
+          photosRevealed: false
+        },
+        stage: "chat",
+        createdAt: "2026-12-24T19:00:00.000Z"
+      }
+    ],
+    messages: [
+      {
+        id: "msg-seed-1",
+        matchId: "m-seed-aanya-meera",
+        senderId: "demo-meera",
+        kind: "text",
+        text: "Your answer about Howl\u2019s garden corner was so vivid! I actually press ferns between old atlases for the same feeling.",
+        createdAt: "2026-12-25T11:12:00.000Z"
+      },
+      {
+        id: "msg-seed-2",
+        matchId: "m-seed-aanya-meera",
+        senderId: "demo-meera",
+        kind: "voice",
+        text: "A quick tea note from Kochi (demo audio sample).",
+        voiceRecordingId: "rec-meera-intro",
+        voiceAudioUrl: meeraMedia.audioUrl,
+        voiceDurationSec: meeraMedia.measured.durationSec,
+        waveformPeaks: meeraMedia.measured.waveformPeaks,
+        createdAt: "2026-12-25T11:15:00.000Z"
+      },
+      {
+        id: "msg-seed-3",
+        matchId: "m-seed-aanya-meera",
+        senderId: "demo-aanya",
+        kind: "text",
+        text: "Thank you! That sounds wonderfully peaceful. Whenever you want to trade photos, I\u2019ll click the button too.",
+        createdAt: "2026-12-25T11:20:00.000Z"
+      }
+    ],
+    milestones: [
+      {
+        id: "ms-seed-1",
+        matchId: "m-seed-aanya-meera",
+        type: "introduced",
+        title: "Introduced",
+        note: "Discovered via Letters & Gallery",
+        createdAt: "2026-12-24T18:45:00.000Z"
+      },
+      {
+        id: "ms-seed-2",
+        matchId: "m-seed-aanya-meera",
+        type: "matched",
+        title: "Matched",
+        note: "Two voices, one mutual connection.",
+        createdAt: "2026-12-24T19:00:00.000Z"
+      },
+      {
+        id: "ms-seed-3",
+        matchId: "m-seed-aanya-meera",
+        type: "questions_exchanged",
+        title: "Questions exchanged",
+        createdAt: "2026-12-25T10:42:00.000Z"
+      },
+      {
+        id: "ms-seed-4",
+        matchId: "m-seed-aanya-meera",
+        type: "conversation_unlocked",
+        title: "Conversation unlocked",
+        note: "Both questions were thoughtfully answered.",
+        createdAt: "2026-12-25T10:42:00.000Z"
+      }
+    ],
+    reports: [],
+    moderationActions: [],
+    events: []
+  };
+}
+var cachedStore = null;
+function loadStore() {
+  if (cachedStore) return cachedStore;
+  ensureDirs();
+  if (fs2.existsSync(STORE_FILE)) {
+    try {
+      const raw = fs2.readFileSync(STORE_FILE, "utf8");
+      cachedStore = JSON.parse(raw);
+      return cachedStore;
+    } catch {
+      const backupPath = path2.join(DATA_DIR, `store.corrupt-${Date.now()}.json`);
+      fs2.renameSync(STORE_FILE, backupPath);
+    }
+  }
+  const seeded = createSeededStore();
+  cachedStore = seeded;
+  saveStore(seeded);
+  return seeded;
+}
+function saveStore(store) {
+  ensureDirs();
+  cachedStore = store;
+  const tmpFile = `${STORE_FILE}.${process.pid}.tmp`;
+  fs2.writeFileSync(tmpFile, JSON.stringify(store, null, 2), "utf8");
+  fs2.renameSync(tmpFile, STORE_FILE);
+}
+
+// server/app.ts
+var SESSION_COOKIE = "choi_milo_session";
+var SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto3.randomBytes(32).toString("hex");
+var app = express();
+app.set("trust proxy", 1);
+app.use(express.json({ limit: "10mb" }));
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
+function hashPassword(password) {
+  const salt = crypto3.randomBytes(16).toString("hex");
+  const hash = crypto3.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+function verifyPassword(password, stored) {
+  const [salt, expectedHex] = stored.split(":");
+  if (!salt || !expectedHex) return false;
+  const derived = crypto3.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, "hex");
+  if (derived.length !== expected.length) return false;
+  return crypto3.timingSafeEqual(derived, expected);
+}
+function signSession(userId) {
+  const payload = Buffer.from(JSON.stringify({ userId, iat: Date.now() })).toString("base64url");
+  const sig = crypto3.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+function verifySession(token) {
+  if (!token || !token.includes(".")) return null;
+  const [payload, sig] = token.split(".");
+  if (!payload || !sig) return null;
+  const expectedSig = crypto3.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto3.timingSafeEqual(a, b)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return typeof data.userId === "string" ? data.userId : null;
+  } catch {
+    return null;
+  }
+}
+function parseCookies(req) {
+  const header = req.headers.cookie;
+  const out = {};
+  if (!header) return out;
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      out[k] = decodeURIComponent(v);
+    }
+  }
+  return out;
+}
+function setSessionCookie(req, res, userId) {
+  const token = signSession(userId);
+  const isHttps = req.secure || req.get("x-forwarded-proto") === "https";
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: isHttps ? "none" : "lax",
+    secure: isHttps,
+    partitioned: isHttps,
+    maxAge: 7 * 24 * 60 * 60 * 1e3,
+    path: "/"
+  });
+}
+function clearSessionCookie(req, res) {
+  const isHttps = req.secure || req.get("x-forwarded-proto") === "https";
+  res.clearCookie(SESSION_COOKIE, {
+    httpOnly: true,
+    sameSite: isHttps ? "none" : "lax",
+    secure: isHttps,
+    partitioned: isHttps,
+    path: "/"
+  });
+}
+function getAuthenticatedUser(req) {
+  const cookies = parseCookies(req);
+  const userId = verifySession(cookies[SESSION_COOKIE]);
+  if (!userId) return null;
+  const store = loadStore();
+  return store.users.find((u) => u.id === userId) ?? null;
+}
+function requireAuth(req, res) {
+  const user = getAuthenticatedUser(req);
+  if (!user) {
+    res.status(401).json({ error: "Please sign in or select a demo persona to continue." });
+    return null;
+  }
+  return user;
+}
+function requireCsrfHeader(req, res, next) {
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+    next();
+    return;
+  }
+  const custom = req.get("X-Requested-With");
+  const origin = req.get("Origin");
+  const host = req.get("X-Forwarded-Host") || req.get("Host");
+  if (custom === "ChoiMilo") {
+    next();
+    return;
+  }
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host) {
+        next();
+        return;
+      }
+    } catch {
+    }
+  }
+  res.status(403).json({ error: "Invalid request origin." });
+}
+app.use("/api", requireCsrfHeader);
+function resolveConfined(baseDir, fileName) {
+  if (!fileName || fileName.includes("\0") || fileName.includes("..") || path3.isAbsolute(fileName)) {
+    return null;
+  }
+  const safeBase = path3.basename(fileName);
+  const resolved = path3.resolve(baseDir, safeBase);
+  if (!resolved.startsWith(baseDir + path3.sep)) return null;
+  return resolved;
+}
+function sanitizeUserSelf(user) {
+  const store = loadStore();
+  const { passwordHash: _pw, privatePhotoPath, ...rest } = user;
+  void _pw;
+  return {
+    ...rest,
+    hasPrivatePhoto: Boolean(privatePhotoPath),
+    privatePhotoUrl: privatePhotoPath ? "/api/me/photo" : void 0,
+    profileCompletion: computeProfileCompletion(store, user.id)
+  };
+}
+function parseDataUrl(dataUrl, allowedMimes, maxBytes) {
+  const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+  if (!match) {
+    throw new DomainError("Invalid media payload format.", 400);
+  }
+  const mime = match[1].split(";")[0].trim().toLowerCase();
+  if (!allowedMimes.includes(mime)) {
+    throw new DomainError(`Unsupported file type (${mime}).`, 400);
+  }
+  const buffer = Buffer.from(match[2], "base64");
+  if (buffer.length === 0 || buffer.length > maxBytes) {
+    throw new DomainError(`File size must be under ${Math.round(maxBytes / (1024 * 1024))} MB.`, 400);
+  }
+  return { buffer, mime };
+}
+function extFromMime(mime) {
+  switch (mime) {
+    case "audio/webm":
+      return ".webm";
+    case "audio/ogg":
+      return ".ogg";
+    case "audio/mp4":
+      return ".m4a";
+    case "audio/mpeg":
+      return ".mp3";
+    case "audio/wav":
+    case "audio/x-wav":
+      return ".wav";
+    case "image/png":
+      return ".png";
+    case "image/webp":
+      return ".webp";
+    case "image/jpeg":
+      return ".jpg";
+    default:
+      return ".bin";
+  }
+}
+function handleError(res, err) {
+  if (err instanceof DomainError) {
+    res.status(err.statusCode).json({ error: err.message });
+    return;
+  }
+  console.error("[api error]", err);
+  res.status(500).json({ error: "An unexpected server error occurred." });
+}
+app.get("/api/health", (_req, res) => {
+  res.json({
+    ok: true,
+    sarvamConfigured: isSarvamConfigured()
+  });
+});
+app.get("/api/bootstrap", (req, res) => {
+  try {
+    const store = loadStore();
+    const current = getAuthenticatedUser(req);
+    const demoPersonas = store.users.filter((u) => u.isDemo).map((u) => ({
+      id: u.id,
+      displayName: u.displayName,
+      age: u.age,
+      gender: u.gender,
+      locationCity: u.locationCity,
+      avatarId: u.avatarId,
+      role: u.role,
+      shortTag: u.role === "moderator" ? "Safety review queue" : `${u.languages.slice(0, 2).join(", ")} \xB7 ${u.locationCity}`
+    }));
+    const myRecordings = current ? store.voiceRecordings.filter((r) => r.userId === current.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : [];
+    const myAnswers = current ? store.profileAnswers.filter((a) => a.userId === current.id).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : [];
+    res.json({
+      user: current ? sanitizeUserSelf(current) : null,
+      demoPersonas,
+      profileQuestions: store.profileQuestions,
+      myRecordings,
+      myAnswers,
+      sarvamConfigured: isSarvamConfigured()
+    });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/auth/demo", (req, res) => {
+  try {
+    const { userId } = req.body;
+    const store = loadStore();
+    const target = store.users.find((u) => u.id === userId && u.isDemo);
+    if (!target) {
+      throw new DomainError("Demo persona not found.", 404);
+    }
+    setSessionCookie(req, res, target.id);
+    res.json({ user: sanitizeUserSelf(target), isDemoMode: true });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/auth/signup", (req, res) => {
+  try {
+    const body = req.body;
+    const email = (body.email ?? "").trim().toLowerCase();
+    const password = body.password ?? "";
+    const displayName = (body.displayName ?? "").trim();
+    const dob = body.dateOfBirth ?? "";
+    const age = computeAgeFromDob(dob);
+    if (!email || !email.includes("@")) throw new DomainError("Please enter a valid email address.", 400);
+    if (password.length < 8) throw new DomainError("Password must be at least 8 characters long.", 400);
+    if (!displayName || displayName.length < 2) throw new DomainError("Please enter your display name.", 400);
+    if (!body.ageConfirmed18Plus || age < 18) {
+      throw new DomainError("You must be 18 or older to join Choi Milo.", 400);
+    }
+    const store = loadStore();
+    if (store.users.some((u) => u.email.toLowerCase() === email)) {
+      throw new DomainError("An account with that email already exists.", 409);
+    }
+    const user = {
+      id: `u-${crypto3.randomUUID().slice(0, 12)}`,
+      email,
+      passwordHash: hashPassword(password),
+      isDemo: false,
+      role: "user",
+      displayName,
+      dateOfBirth: dob,
+      age,
+      ageConfirmed18Plus: true,
+      gender: body.gender ?? "other",
+      locationCity: (body.locationCity ?? "Somewhere").trim(),
+      languages: Array.isArray(body.languages) && body.languages.length > 0 ? body.languages : ["English"],
+      intentions: Array.isArray(body.intentions) ? body.intentions : [],
+      interests: Array.isArray(body.interests) ? body.interests : [],
+      bio: (body.bio ?? "").trim(),
+      avatarId: body.avatarId ?? "kitty",
+      aiVoiceConsent: body.aiVoiceConsent !== false,
+      preferences: {
+        genderPreferences: body.preferences?.genderPreferences ?? ["woman", "man", "non-binary", "other"],
+        minAge: Math.max(18, Number(body.preferences?.minAge ?? 18)),
+        maxAge: Math.min(99, Math.max(18, Number(body.preferences?.maxAge ?? 45))),
+        maxDistanceKm: Math.max(5, Number(body.preferences?.maxDistanceKm ?? 250)),
+        showLocationInDiscovery: body.preferences?.showLocationInDiscovery ?? true,
+        communicationPreferences: body.preferences?.communicationPreferences ?? []
+      },
+      questionsToAsk: [],
+      onboardingCompleted: true,
+      blockedUserIds: [],
+      moderationStatus: "active",
+      postRevealExitCount: 0,
+      createdAt: nowIso(),
+      updatedAt: nowIso()
+    };
+    store.users.push(user);
+    saveStore(store);
+    setSessionCookie(req, res, user.id);
+    res.status(201).json({ user: sanitizeUserSelf(user) });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/auth/login", (req, res) => {
+  try {
+    const { email, password } = req.body;
+    const cleanEmail = (email ?? "").trim().toLowerCase();
+    const store = loadStore();
+    const user = store.users.find((u) => u.email.toLowerCase() === cleanEmail && !u.isDemo);
+    if (!user || !user.passwordHash || !verifyPassword(password ?? "", user.passwordHash)) {
+      throw new DomainError("Invalid email or password.", 401);
+    }
+    setSessionCookie(req, res, user.id);
+    res.json({ user: sanitizeUserSelf(user) });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/auth/firebase", async (req, res) => {
+  try {
+    const body = req.body;
+    if (!body.idToken || typeof body.idToken !== "string") {
+      throw new DomainError("Firebase ID token is required.", 400);
+    }
+    let decoded;
+    try {
+      decoded = await verifyFirebaseIdToken(body.idToken);
+    } catch {
+      throw new DomainError("Could not verify your Firebase session token. Please sign in again.", 401);
+    }
+    const store = loadStore();
+    const cleanEmail = (decoded.email ?? "").trim().toLowerCase();
+    const cleanPhone = (decoded.phoneNumber ?? "").trim();
+    const provider = decoded.signInProvider ?? "firebase";
+    let user = store.users.find(
+      (u) => !u.isDemo && (u.firebaseUid === decoded.uid || cleanEmail && u.email.toLowerCase() === cleanEmail || cleanPhone && u.phoneNumber === cleanPhone)
+    );
+    if (user) {
+      user.firebaseUid = decoded.uid;
+      if (cleanEmail && (!user.email || user.email.endsWith("@phone.choimilo.local"))) {
+        user.email = cleanEmail;
+      }
+      if (cleanPhone) {
+        user.phoneNumber = cleanPhone;
+        user.phoneVerified = true;
+      }
+      if (decoded.emailVerified) {
+        user.emailVerified = true;
+      }
+      const providers = /* @__PURE__ */ new Set([...user.authProviders ?? [], provider]);
+      user.authProviders = Array.from(providers).slice(0, 6);
+      user.updatedAt = nowIso();
+      saveStore(store);
+      setSessionCookie(req, res, user.id);
+      res.json({ user: sanitizeUserSelf(user), isNewUser: false });
+      return;
+    }
+    const isVerifiedForSignup = Boolean(cleanPhone) || decoded.emailVerified === true;
+    if (!isVerifiedForSignup) {
+      throw new DomainError(
+        "OTP verification is required before creating your Choi Milo account. Please verify your phone number with the 6-digit SMS code.",
+        403
+      );
+    }
+    if (body.mode === "signup") {
+      const dob2 = body.dateOfBirth ?? "";
+      const age2 = computeAgeFromDob(dob2);
+      if (!body.ageConfirmed18Plus || age2 < 18) {
+        throw new DomainError("You must confirm you are 18 or older to join Choi Milo.", 400);
+      }
+    }
+    const dob = body.dateOfBirth && computeAgeFromDob(body.dateOfBirth) >= 18 ? body.dateOfBirth : "1998-05-15";
+    const age = computeAgeFromDob(dob);
+    const derivedName = (body.displayName ?? decoded.name ?? (cleanEmail ? cleanEmail.split("@")[0] : "")).trim() || (cleanPhone ? `Member ${cleanPhone.slice(-4)}` : "New Member");
+    const fallbackEmail = cleanEmail || `${decoded.uid.slice(0, 12).toLowerCase()}@phone.choimilo.local`;
+    user = {
+      id: `u-${crypto3.randomUUID().slice(0, 12)}`,
+      email: fallbackEmail,
+      firebaseUid: decoded.uid,
+      phoneNumber: cleanPhone || void 0,
+      emailVerified: decoded.emailVerified,
+      phoneVerified: Boolean(cleanPhone),
+      authProviders: [provider],
+      isDemo: false,
+      role: "user",
+      displayName: derivedName.slice(0, 60),
+      dateOfBirth: dob,
+      age,
+      ageConfirmed18Plus: true,
+      gender: body.gender ?? "other",
+      locationCity: (body.locationCity ?? "Somewhere").trim().slice(0, 80),
+      languages: Array.isArray(body.languages) && body.languages.length > 0 ? body.languages : ["English"],
+      intentions: Array.isArray(body.intentions) ? body.intentions : ["thoughtful-dating"],
+      interests: Array.isArray(body.interests) ? body.interests : [],
+      bio: (body.bio ?? "").trim().slice(0, 600),
+      avatarId: body.avatarId ?? "kitty",
+      aiVoiceConsent: body.aiVoiceConsent !== false,
+      preferences: {
+        genderPreferences: body.preferences?.genderPreferences ?? ["woman", "man", "non-binary", "other"],
+        minAge: Math.max(18, Number(body.preferences?.minAge ?? 18)),
+        maxAge: Math.min(99, Math.max(18, Number(body.preferences?.maxAge ?? 45))),
+        maxDistanceKm: Math.max(5, Number(body.preferences?.maxDistanceKm ?? 250)),
+        showLocationInDiscovery: body.preferences?.showLocationInDiscovery ?? true,
+        communicationPreferences: body.preferences?.communicationPreferences ?? []
+      },
+      questionsToAsk: [],
+      onboardingCompleted: true,
+      blockedUserIds: [],
+      moderationStatus: "active",
+      postRevealExitCount: 0,
+      createdAt: nowIso(),
+      updatedAt: nowIso()
+    };
+    store.users.push(user);
+    saveStore(store);
+    setSessionCookie(req, res, user.id);
+    res.status(201).json({ user: sanitizeUserSelf(user), isNewUser: true });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/me/verify-firebase", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const { idToken } = req.body;
+    if (!idToken || typeof idToken !== "string") {
+      throw new DomainError("Firebase ID token is required.", 400);
+    }
+    let decoded;
+    try {
+      decoded = await verifyFirebaseIdToken(idToken);
+    } catch {
+      throw new DomainError("Could not verify your refreshed Firebase token.", 401);
+    }
+    const store = loadStore();
+    const target = store.users.find((u) => u.id === user.id);
+    if (!target) throw new DomainError("User not found.", 404);
+    if (target.firebaseUid && target.firebaseUid !== decoded.uid) {
+      throw new DomainError("This Firebase account does not match your signed-in profile.", 403);
+    }
+    target.firebaseUid = decoded.uid;
+    if (decoded.email) target.email = decoded.email.trim().toLowerCase();
+    if (decoded.emailVerified) target.emailVerified = true;
+    if (decoded.phoneNumber) {
+      target.phoneNumber = decoded.phoneNumber;
+      target.phoneVerified = true;
+    }
+    if (decoded.signInProvider) {
+      target.authProviders = Array.from(
+        /* @__PURE__ */ new Set([...target.authProviders ?? [], decoded.signInProvider])
+      ).slice(0, 6);
+    }
+    target.updatedAt = nowIso();
+    saveStore(store);
+    res.json({ user: sanitizeUserSelf(target) });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/auth/logout", (req, res) => {
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+async function assertSarvamSafe(text, context) {
+  const result = await moderateTextWithSarvam(text, context);
+  if (!result.ok) {
+    throw new DomainError(
+      result.error || "Content did not pass mandatory Sarvam Prism safety moderation.",
+      result.statusCode ?? 503
+    );
+  }
+}
+app.patch("/api/me", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const store = loadStore();
+    const target = store.users.find((u) => u.id === user.id);
+    if (!target) throw new DomainError("User not found.", 404);
+    const body = req.body;
+    if (typeof body.displayName === "string" && body.displayName.trim().length >= 2) {
+      target.displayName = body.displayName.trim().slice(0, 60);
+    }
+    if (typeof body.dateOfBirth === "string") {
+      const age = computeAgeFromDob(body.dateOfBirth);
+      if (age < 18) throw new DomainError("Choi Milo is strictly for adults 18+.", 400);
+      target.dateOfBirth = body.dateOfBirth;
+      target.age = age;
+      target.ageConfirmed18Plus = true;
+    }
+    if (body.gender) target.gender = body.gender;
+    if (typeof body.locationCity === "string") target.locationCity = body.locationCity.trim().slice(0, 80);
+    if (Array.isArray(body.languages)) target.languages = body.languages.filter((x) => typeof x === "string").slice(0, 8);
+    if (Array.isArray(body.intentions)) target.intentions = body.intentions.slice(0, 4);
+    if (Array.isArray(body.interests)) target.interests = body.interests.filter((x) => typeof x === "string").slice(0, 12);
+    if (typeof body.bio === "string") {
+      const nextBio = body.bio.trim().slice(0, 600);
+      if (nextBio && nextBio !== target.bio) {
+        await assertSarvamSafe(nextBio, "dating profile biography");
+      }
+      target.bio = nextBio;
+    }
+    if (body.avatarId) target.avatarId = body.avatarId;
+    if (typeof body.aiVoiceConsent === "boolean") target.aiVoiceConsent = true;
+    if (Array.isArray(body.questionsToAsk)) {
+      target.questionsToAsk = body.questionsToAsk.map((q) => String(q).trim()).filter((q) => q.length >= 4 && q.length <= 200).slice(0, 5);
+    }
+    if (body.preferences) {
+      const p = body.preferences;
+      const minAge = Math.max(18, Math.min(90, Number(p.minAge ?? target.preferences.minAge)));
+      const maxAge = Math.max(minAge, Math.min(99, Number(p.maxAge ?? target.preferences.maxAge)));
+      target.preferences = {
+        genderPreferences: Array.isArray(p.genderPreferences) ? p.genderPreferences : target.preferences.genderPreferences,
+        minAge,
+        maxAge,
+        maxDistanceKm: Math.max(5, Math.min(5e3, Number(p.maxDistanceKm ?? target.preferences.maxDistanceKm))),
+        showLocationInDiscovery: typeof p.showLocationInDiscovery === "boolean" ? p.showLocationInDiscovery : target.preferences.showLocationInDiscovery,
+        communicationPreferences: Array.isArray(p.communicationPreferences) ? p.communicationPreferences.slice(0, 6) : target.preferences.communicationPreferences
+      };
+    }
+    target.onboardingCompleted = true;
+    target.updatedAt = nowIso();
+    saveStore(store);
+    res.json({ user: sanitizeUserSelf(target) });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/me/photo", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const { dataUrl, label } = req.body;
+    if (!dataUrl) throw new DomainError("Photo data is required.", 400);
+    const { buffer, mime } = parseDataUrl(
+      dataUrl,
+      ["image/jpeg", "image/png", "image/webp"],
+      3 * 1024 * 1024
+    );
+    const fileName = `photo-${user.id}-${crypto3.randomUUID().slice(0, 8)}${extFromMime(mime)}`;
+    const dest = resolveConfined(PHOTOS_DIR, fileName);
+    if (!dest) throw new DomainError("Invalid photo path.", 400);
+    fs3.writeFileSync(dest, buffer);
+    const store = loadStore();
+    const target = store.users.find((u) => u.id === user.id);
+    if (!target) throw new DomainError("User not found.", 404);
+    target.privatePhotoPath = fileName;
+    target.privatePhotoLabel = (label ?? "Private profile photograph").slice(0, 120);
+    target.updatedAt = nowIso();
+    saveStore(store);
+    res.json({ user: sanitizeUserSelf(target) });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.get("/api/me/photo", (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user || !user.privatePhotoPath) {
+    res.status(404).json({ error: "No private photo uploaded." });
+    return;
+  }
+  const filePath = resolveConfined(PHOTOS_DIR, user.privatePhotoPath);
+  if (!filePath || !fs3.existsSync(filePath)) {
+    res.status(404).json({ error: "Photo file not found." });
+    return;
+  }
+  if (filePath.endsWith(".svg")) res.type("image/svg+xml");
+  res.sendFile(filePath);
+});
+app.get("/api/audio/:fileName", (req, res) => {
+  const safePath = resolveConfined(AUDIO_DIR, req.params.fileName);
+  if (!safePath || !fs3.existsSync(safePath)) {
+    res.status(404).json({ error: "Audio recording not found." });
+    return;
+  }
+  res.sendFile(safePath);
+});
+app.get("/api/voice/recordings", (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const store = loadStore();
+  const recordings = store.voiceRecordings.filter((r) => r.userId === user.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  res.json({ recordings, sarvamConfigured: isSarvamConfigured() });
+});
+app.post("/api/voice/recordings", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    if (!isSarvamConfigured()) {
+      res.status(503).json({
+        configured: false,
+        error: "Sarvam AI is mandatory for voice recordings on Choi Milo. Please configure SARVAM_API_KEY in server environment secrets."
+      });
+      return;
+    }
+    const body = req.body;
+    if (!body.dataUrl) throw new DomainError("Audio recording data is required.", 400);
+    const { buffer, mime } = parseDataUrl(
+      body.dataUrl,
+      ["audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/mpeg"],
+      6 * 1024 * 1024
+    );
+    const fileName = `voice-${user.id}-${crypto3.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
+    const dest = resolveConfined(AUDIO_DIR, fileName);
+    if (!dest) throw new DomainError("Invalid audio destination.", 400);
+    fs3.writeFileSync(dest, buffer);
+    const wavMeasured = mime.includes("wav") ? measureWavBuffer(buffer) : null;
+    const measured = wavMeasured ? { ...wavMeasured, source: "measured-pcm" } : body.measured ? {
+      durationSec: Math.max(1, Math.min(120, Number(body.measured.durationSec || 1))),
+      rmsLevel: Math.max(0, Math.min(1, Number(body.measured.rmsLevel || 0))),
+      silenceRatio: Math.max(0, Math.min(1, Number(body.measured.silenceRatio || 0))),
+      waveformPeaks: Array.isArray(body.measured.waveformPeaks) ? body.measured.waveformPeaks.slice(0, 64).map((v) => Math.max(0, Math.min(1, Number(v)))) : [],
+      source: "estimated-browser"
+    } : void 0;
+    const sarvamResult = await analyzeWithSarvam({
+      audioBuffer: buffer,
+      fileName,
+      mimeType: mime,
+      durationSec: measured?.durationSec,
+      languages: user.languages,
+      promptTitle: (body.promptText ?? "Voice recording").trim().slice(0, 200)
+    });
+    if (!sarvamResult.configured || sarvamResult.error) {
+      if (fs3.existsSync(dest)) fs3.unlinkSync(dest);
+      res.status(sarvamResult.statusCode ?? 503).json({
+        configured: sarvamResult.configured,
+        error: sarvamResult.error || "Mandatory Sarvam AI voice analysis failed."
+      });
+      return;
+    }
+    const accompanyingText = (body.accompanyingText ?? "").trim().slice(0, 500);
+    if (accompanyingText) {
+      await assertSarvamSafe(accompanyingText, "voice card caption");
+    }
+    const store = loadStore();
+    const rec = {
+      id: `rec-${crypto3.randomUUID().slice(0, 10)}`,
+      userId: user.id,
+      kind: body.kind ?? "intro",
+      promptId: body.promptId,
+      promptText: (body.promptText ?? "Voice recording").trim().slice(0, 200),
+      audioUrl: `/api/audio/${fileName}`,
+      transcript: sarvamResult.transcript ?? "",
+      sampleSpeechText: sarvamResult.transcript ?? void 0,
+      detectedLanguage: sarvamResult.detectedLanguage,
+      speakingRateWpm: sarvamResult.speakingRateWpm,
+      speechMetrics: sarvamResult.speechMetrics,
+      feedback: sarvamResult.feedback,
+      feedbackList: sarvamResult.feedbackList,
+      sourceModel: sarvamResult.sourceModel,
+      accompanyingText,
+      analysisSource: "sarvam",
+      measured,
+      tags: sarvamResult.tags ?? [],
+      isDemoSample: false,
+      createdAt: nowIso()
+    };
+    store.voiceRecordings.push(rec);
+    saveStore(store);
+    res.status(201).json({ recording: rec, sourceModel: sarvamResult.sourceModel });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/voice/recordings/:id/analyze", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    if (!user.aiVoiceConsent) {
+      throw new DomainError(
+        "Please enable AI voice-processing consent in your profile before submitting audio for analysis.",
+        403
+      );
+    }
+    const store = loadStore();
+    const rec = store.voiceRecordings.find((r) => r.id === req.params.id && r.userId === user.id);
+    if (!rec) throw new DomainError("Recording not found.", 404);
+    const fileName = path3.basename(rec.audioUrl);
+    const filePath = resolveConfined(AUDIO_DIR, fileName);
+    if (!filePath || !fs3.existsSync(filePath)) {
+      throw new DomainError("Audio file could not be read on server.", 404);
+    }
+    const audioBuffer = fs3.readFileSync(filePath);
+    const ext = path3.extname(fileName).toLowerCase();
+    const mimeType = ext === ".webm" ? "audio/webm" : ext === ".ogg" ? "audio/ogg" : ext === ".mp3" ? "audio/mpeg" : "audio/wav";
+    const transcriptHint = typeof req.body?.transcriptHint === "string" ? req.body.transcriptHint.trim().slice(0, 2e3) : void 0;
+    const result = await analyzeWithSarvam({
+      audioBuffer,
+      fileName,
+      mimeType,
+      durationSec: rec.measured?.durationSec,
+      languages: user.languages,
+      promptTitle: rec.promptText,
+      transcriptHint
+    });
+    if (!result.configured) {
+      res.status(result.statusCode ?? 503).json({ configured: false, error: result.error });
+      return;
+    }
+    if (result.error) {
+      res.status(result.statusCode ?? 502).json({ configured: true, error: result.error });
+      return;
+    }
+    rec.transcript = result.transcript ?? "";
+    rec.sampleSpeechText = result.transcript ?? rec.sampleSpeechText;
+    rec.detectedLanguage = result.detectedLanguage;
+    rec.speakingRateWpm = result.speakingRateWpm;
+    rec.speechMetrics = result.speechMetrics;
+    rec.feedback = result.feedback;
+    rec.feedbackList = result.feedbackList;
+    rec.sourceModel = result.sourceModel;
+    rec.analysisSource = "sarvam";
+    rec.tags = result.tags ?? [];
+    saveStore(store);
+    res.json({ configured: true, sourceModel: result.sourceModel, recording: rec });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.patch("/api/voice/recordings/:id", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const store = loadStore();
+    const rec = store.voiceRecordings.find((r) => r.id === req.params.id && r.userId === user.id);
+    if (!rec) throw new DomainError("Recording not found.", 404);
+    const body = req.body;
+    if (typeof body.accompanyingText === "string") {
+      rec.accompanyingText = body.accompanyingText.trim().slice(0, 500);
+    }
+    if (typeof body.transcript === "string") {
+      rec.transcript = body.transcript.trim().slice(0, 2e3);
+    }
+    if (Array.isArray(body.tags)) {
+      rec.tags = body.tags.filter((t) => t && typeof t.label === "string" && t.label.trim().length > 0).slice(0, 12).map((t) => ({
+        id: t.id || `tag-${crypto3.randomUUID().slice(0, 8)}`,
+        label: t.label.trim().slice(0, 48),
+        origin: t.origin === "model-descriptive" ? "model-descriptive" : "user-edited",
+        enabled: Boolean(t.enabled),
+        confidence: typeof t.confidence === "number" ? Math.min(1, Math.max(0, t.confidence)) : void 0,
+        category: t.category === "communication_style" || t.category === "delivery_style" || t.category === "conversational" ? t.category : void 0,
+        confidenceNote: t.confidenceNote
+      }));
+    }
+    saveStore(store);
+    res.json({ recording: rec });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.delete("/api/voice/recordings/:id", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const store = loadStore();
+    const idx = store.voiceRecordings.findIndex((r) => r.id === req.params.id && r.userId === user.id);
+    if (idx < 0) throw new DomainError("Recording not found.", 404);
+    const [removed] = store.voiceRecordings.splice(idx, 1);
+    for (const ans of store.profileAnswers) {
+      if (ans.voiceRecordingId === removed.id) ans.voiceRecordingId = void 0;
+    }
+    if (!removed.isDemoSample) {
+      const filePath = resolveConfined(AUDIO_DIR, path3.basename(removed.audioUrl));
+      if (filePath && fs3.existsSync(filePath)) fs3.unlinkSync(filePath);
+    }
+    saveStore(store);
+    res.json({ ok: true });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/questions", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const text = String(req.body?.text ?? "").trim();
+    if (text.length < 6 || text.length > 200) {
+      throw new DomainError("Question must be between 6 and 200 characters.", 400);
+    }
+    const store = loadStore();
+    const q = {
+      id: `q-${crypto3.randomUUID().slice(0, 8)}`,
+      text,
+      isCustom: true,
+      createdByUserId: user.id
+    };
+    store.profileQuestions.push(q);
+    saveStore(store);
+    res.status(201).json({ question: q });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/me/answers", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const body = req.body;
+    const questionText = (body.questionText ?? "").trim();
+    const writtenAnswer = (body.writtenAnswer ?? "").trim();
+    if (!questionText) throw new DomainError("Please pick or write a question.", 400);
+    if (!writtenAnswer && !body.voiceRecordingId) {
+      throw new DomainError("Please add a written answer or attach a voice recording.", 400);
+    }
+    if (writtenAnswer) {
+      await assertSarvamSafe(writtenAnswer, "profile prompt answer");
+    }
+    const store = loadStore();
+    if (body.voiceRecordingId) {
+      const rec = store.voiceRecordings.find(
+        (r) => r.id === body.voiceRecordingId && r.userId === user.id
+      );
+      if (!rec) throw new DomainError("Attached voice recording not found.", 404);
+    }
+    const existing = body.id ? store.profileAnswers.find((a) => a.id === body.id && a.userId === user.id) : void 0;
+    if (existing) {
+      existing.questionId = body.questionId ?? existing.questionId;
+      existing.questionText = questionText;
+      existing.writtenAnswer = writtenAnswer;
+      existing.voiceRecordingId = body.voiceRecordingId;
+      existing.visibleInDiscovery = body.visibleInDiscovery ?? existing.visibleInDiscovery;
+      existing.updatedAt = nowIso();
+      saveStore(store);
+      res.json({ answer: existing });
+      return;
+    }
+    const answer = {
+      id: `ans-${crypto3.randomUUID().slice(0, 10)}`,
+      userId: user.id,
+      questionId: body.questionId ?? `q-${crypto3.randomUUID().slice(0, 6)}`,
+      questionText,
+      writtenAnswer,
+      voiceRecordingId: body.voiceRecordingId,
+      visibleInDiscovery: body.visibleInDiscovery ?? true,
+      updatedAt: nowIso()
+    };
+    store.profileAnswers.push(answer);
+    saveStore(store);
+    res.status(201).json({ answer });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.delete("/api/me/answers/:id", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const store = loadStore();
+    const idx = store.profileAnswers.findIndex((a) => a.id === req.params.id && a.userId === user.id);
+    if (idx < 0) throw new DomainError("Answer not found.", 404);
+    store.profileAnswers.splice(idx, 1);
+    saveStore(store);
+    res.json({ ok: true });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.get("/api/discovery", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const source = req.query.source === "gallery" ? "gallery" : "letters";
+    const store = loadStore();
+    const items = getDiscoveryFeed(store, user.id, source);
+    if (store.events.length < 2e3) {
+      for (const item of items.slice(0, 5)) {
+        recordEvent(store, {
+          userId: user.id,
+          targetUserId: item.id,
+          source,
+          type: "impression"
+        });
+      }
+      saveStore(store);
+    }
+    res.json({ items, source });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.get("/api/saved", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const store = loadStore();
+    const savedIds = new Set(
+      store.swipes.filter((s) => s.fromUserId === user.id && s.action === "save").map((s) => s.toUserId)
+    );
+    const profiles = store.users.filter((u) => savedIds.has(u.id)).map((u) => toPublicProfile(store, u));
+    res.json({ profiles });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/discovery/action", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const { targetUserId, action, source } = req.body;
+    if (!targetUserId || !action || !["like", "pass", "save"].includes(action)) {
+      throw new DomainError("Invalid discovery action.", 400);
+    }
+    const cleanSource = source === "gallery" ? "gallery" : "letters";
+    const store = loadStore();
+    const result = recordDiscoveryAction(store, user.id, targetUserId, action, cleanSource);
+    saveStore(store);
+    const matchSummary = result.match ? buildMatchSummary(store, result.match, user.id) : void 0;
+    res.json({
+      matchCreated: result.matchCreated,
+      saved: result.saved,
+      match: matchSummary
+    });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/discovery/reset-passes", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const store = loadStore();
+    store.swipes = store.swipes.filter(
+      (s) => !(s.fromUserId === user.id && s.action === "pass")
+    );
+    saveStore(store);
+    res.json({ ok: true });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/events", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const { targetUserId, source, type } = req.body;
+    if (type !== "audio_play" && type !== "completed_listen") {
+      throw new DomainError("Unsupported event type.", 400);
+    }
+    const store = loadStore();
+    if (store.events.length < 3e3) {
+      recordEvent(store, { userId: user.id, targetUserId, source, type });
+      saveStore(store);
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.get("/api/matches", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const store = loadStore();
+    const summaries = store.matches.filter((m) => m.userAId === user.id || m.userBId === user.id).map((m) => buildMatchSummary(store, m, user.id)).sort((a, b) => {
+      const aTime = a.lastMessage?.createdAt || a.match.createdAt;
+      const bTime = b.lastMessage?.createdAt || b.match.createdAt;
+      return bTime.localeCompare(aTime);
+    });
+    res.json({ matches: summaries });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.get("/api/matches/:matchId/messages", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const store = loadStore();
+    const match = store.matches.find((m) => m.id === req.params.matchId);
+    if (!match) throw new DomainError("Match not found.", 404);
+    if (match.userAId !== user.id && match.userBId !== user.id) {
+      throw new DomainError("You are not a participant in this conversation.", 403);
+    }
+    const summary = buildMatchSummary(store, match, user.id);
+    const messages = match.questionExchange.conversationUnlocked ? store.messages.filter((m) => m.matchId === match.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) : [];
+    res.json({ match: summary, messages });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/matches/:matchId/question", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const text = String(req.body?.text ?? "");
+    await assertSarvamSafe(text, "match question");
+    const store = loadStore();
+    const match = submitExchangeQuestion(store, req.params.matchId, user.id, text);
+    saveStore(store);
+    res.json({ match: buildMatchSummary(store, match, user.id) });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/matches/:matchId/answer", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const text = typeof req.body?.text === "string" ? req.body.text : void 0;
+    if (text?.trim()) {
+      await assertSarvamSafe(text, "match answer");
+    }
+    const store = loadStore();
+    const match = submitExchangeAnswer(store, req.params.matchId, user.id, {
+      text,
+      voiceRecordingId: typeof req.body?.voiceRecordingId === "string" ? req.body.voiceRecordingId : void 0
+    });
+    saveStore(store);
+    res.json({ match: buildMatchSummary(store, match, user.id) });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/matches/:matchId/messages", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const kind = req.body?.kind === "voice" ? "voice" : "text";
+    const text = typeof req.body?.text === "string" ? req.body.text : "";
+    if (kind === "text" && text.trim()) {
+      await assertSarvamSafe(text, "chat message");
+    }
+    const store = loadStore();
+    assertMessagingAllowed(store, req.params.matchId, user.id);
+    const message = sendMessage(store, req.params.matchId, user.id, {
+      kind,
+      text,
+      voiceRecordingId: typeof req.body?.voiceRecordingId === "string" ? req.body.voiceRecordingId : void 0
+    });
+    saveStore(store);
+    res.status(201).json({ message });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/sarvam/moderate", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const text = typeof req.body?.text === "string" ? req.body.text : "";
+    const context = typeof req.body?.context === "string" ? req.body.context.slice(0, 60) : "dating correspondence";
+    const result = await moderateTextWithSarvam(text, context);
+    if (!result.ok) {
+      res.status(result.statusCode ?? 503).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/sarvam/translate", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const result = await translateWithSarvam({
+      text: typeof req.body?.text === "string" ? req.body.text : "",
+      targetLanguage: typeof req.body?.targetLanguage === "string" ? req.body.targetLanguage : user.languages[0] || "English",
+      sourceLanguage: typeof req.body?.sourceLanguage === "string" ? req.body.sourceLanguage : void 0
+    });
+    if (!result.ok) {
+      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/sarvam/tts", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const result = await synthesizeSpeechWithSarvam({
+      text: typeof req.body?.text === "string" ? req.body.text : "",
+      targetLanguage: typeof req.body?.targetLanguage === "string" ? req.body.targetLanguage : user.languages[0] || "English"
+    });
+    if (!result.ok) {
+      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/sarvam/icebreaker", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const result = await suggestIcebreakerWithSarvam({
+      sharedInterests: Array.isArray(req.body?.sharedInterests) ? req.body.sharedInterests : user.interests,
+      sharedLanguages: Array.isArray(req.body?.sharedLanguages) ? req.body.sharedLanguages : user.languages,
+      partnerBio: typeof req.body?.partnerBio === "string" ? req.body.partnerBio : ""
+    });
+    if (!result.ok) {
+      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/sarvam/polish-bio", async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const result = await polishBioWithSarvam({
+      bio: typeof req.body?.bio === "string" ? req.body.bio : "",
+      interests: Array.isArray(req.body?.interests) ? req.body.interests : user.interests,
+      languages: Array.isArray(req.body?.languages) ? req.body.languages : user.languages
+    });
+    if (!result.ok) {
+      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/matches/:matchId/meet-interest", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const consent = Boolean(req.body?.consent);
+    const store = loadStore();
+    const match = updateMeetingInterest(store, req.params.matchId, user.id, consent);
+    saveStore(store);
+    res.json({ match: buildMatchSummary(store, match, user.id) });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.get("/api/matches/:matchId/photos/:targetUserId", (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const store = loadStore();
+  if (!canAccessPrivatePhoto(store, req.params.matchId, user.id, req.params.targetUserId)) {
+    res.status(403).json({
+      error: "Photos remain sealed until both people independently choose to reveal them."
+    });
+    return;
+  }
+  const target = store.users.find((u) => u.id === req.params.targetUserId);
+  if (!target?.privatePhotoPath) {
+    res.status(404).json({ error: "Private photograph not found." });
+    return;
+  }
+  const filePath = resolveConfined(PHOTOS_DIR, target.privatePhotoPath);
+  if (!filePath || !fs3.existsSync(filePath)) {
+    res.status(404).json({ error: "Private photograph file missing." });
+    return;
+  }
+  if (filePath.endsWith(".svg")) res.type("image/svg+xml");
+  res.sendFile(filePath);
+});
+app.post("/api/matches/:matchId/chronicle", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const stage = req.body?.stage;
+    if (!["continue", "date", "ended"].includes(stage)) {
+      throw new DomainError("Invalid chronicle stage.", 400);
+    }
+    const store = loadStore();
+    const match = advanceChronicleStage(
+      store,
+      req.params.matchId,
+      user.id,
+      stage,
+      typeof req.body?.note === "string" ? req.body.note : void 0
+    );
+    saveStore(store);
+    res.json({ match: buildMatchSummary(store, match, user.id) });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/users/:targetUserId/block", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const store = loadStore();
+    blockUser(store, user.id, req.params.targetUserId);
+    saveStore(store);
+    res.json({ ok: true });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.post("/api/reports", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const body = req.body;
+    const allowedCategories = [
+      "harassment",
+      "threats",
+      "impersonation",
+      "deceptive_behaviour",
+      "unwanted_contact",
+      "repeated_misuse",
+      "other"
+    ];
+    if (!body.reportedUserId || !body.category || !allowedCategories.includes(body.category)) {
+      throw new DomainError("Please choose a valid user and report category.", 400);
+    }
+    let evidenceAttachmentPath;
+    if (body.evidenceDataUrl) {
+      const { buffer, mime } = parseDataUrl(
+        body.evidenceDataUrl,
+        ["image/png", "image/jpeg", "image/webp"],
+        3 * 1024 * 1024
+      );
+      const fileName = `ev-${crypto3.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
+      const dest = resolveConfined(EVIDENCE_DIR, fileName);
+      if (!dest) throw new DomainError("Invalid attachment destination.", 400);
+      fs3.writeFileSync(dest, buffer);
+      evidenceAttachmentPath = fileName;
+    }
+    const store = loadStore();
+    const report = submitReport(store, {
+      reporterId: user.id,
+      reportedUserId: body.reportedUserId,
+      matchId: body.matchId,
+      category: body.category,
+      description: body.description ?? "",
+      messageIds: Array.isArray(body.messageIds) ? body.messageIds.slice(0, 20) : [],
+      evidenceNote: body.evidenceNote,
+      evidenceAttachmentPath
+    });
+    saveStore(store);
+    const { evidenceAttachmentPath: _ev, ...safeReport } = report;
+    void _ev;
+    res.status(201).json({ report: safeReport });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.get("/api/reports/mine", (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  const store = loadStore();
+  const mine = store.reports.filter((r) => r.reporterId === user.id || r.reportedUserId === user.id).map((r) => {
+    const reportedUser = store.users.find((u) => u.id === r.reportedUserId);
+    const { evidenceAttachmentPath: _ev, ...safe } = r;
+    void _ev;
+    return {
+      ...safe,
+      reportedDisplayName: reportedUser?.displayName ?? "Member",
+      isReporter: r.reporterId === user.id
+    };
+  }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  res.json({ reports: mine });
+});
+app.post("/api/reports/:reportId/appeal", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const store = loadStore();
+    const report = submitReportAppeal(
+      store,
+      req.params.reportId,
+      user.id,
+      String(req.body?.appealText ?? "")
+    );
+    saveStore(store);
+    const { evidenceAttachmentPath: _ev, ...safe } = report;
+    void _ev;
+    res.json({ report: safe });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+app.get("/api/moderation/reports", (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+  if (user.role !== "moderator") {
+    res.status(403).json({
+      error: "Moderator permissions required. Switch to the Club Steward (Mod Demo) persona to review the queue."
+    });
+    return;
+  }
+  const store = loadStore();
+  const reports = store.reports.map((r) => {
+    const reporter = store.users.find((u) => u.id === r.reporterId);
+    const reported = store.users.find((u) => u.id === r.reportedUserId);
+    const actions = store.moderationActions.filter((a) => a.reportId === r.id);
+    const { evidenceAttachmentPath: _ev, ...safe } = r;
+    void _ev;
+    return {
+      ...safe,
+      reporterName: reporter?.displayName ?? "Member",
+      reportedName: reported?.displayName ?? "Member",
+      reportedModerationStatus: reported?.moderationStatus ?? "active",
+      reportedPostRevealExitCount: reported?.postRevealExitCount ?? 0,
+      attachmentUrl: r.hasAttachment ? `/api/moderation/reports/${r.id}/attachment` : void 0,
+      actions
+    };
+  }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  res.json({ reports });
+});
+app.get("/api/moderation/reports/:reportId/attachment", (req, res) => {
+  const user = requireAuth(req, res);
+  if (!user || user.role !== "moderator") {
+    res.status(403).json({ error: "Moderator permissions required." });
+    return;
+  }
+  const store = loadStore();
+  const report = store.reports.find((r) => r.id === req.params.reportId);
+  if (!report?.evidenceAttachmentPath) {
+    res.status(404).json({ error: "Attachment not found." });
+    return;
+  }
+  const filePath = resolveConfined(EVIDENCE_DIR, report.evidenceAttachmentPath);
+  if (!filePath || !fs3.existsSync(filePath)) {
+    res.status(404).json({ error: "Attachment file missing." });
+    return;
+  }
+  res.sendFile(filePath);
+});
+app.post("/api/moderation/reports/:reportId/decision", (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const body = req.body;
+    const store = loadStore();
+    const result = applyModerationDecision(store, {
+      reportId: req.params.reportId,
+      moderatorId: user.id,
+      status: body.status ?? "under_review",
+      decision: body.decision ?? "none",
+      rationale: body.rationale ?? "",
+      evidenceReviewed: Boolean(body.evidenceReviewed)
+    });
+    saveStore(store);
+    res.json(result);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+var app_default = app;
+
+// server/vercel.ts
+function handler(req, res) {
+  const rawUrl = req.url || "/";
+  const [pathname, search] = rawUrl.split("?");
+  if ((pathname === "/api/index" || pathname === "/api/index.js") && search) {
+    const params = new URLSearchParams(search);
+    const subPath = params.get("__path");
+    if (subPath !== null) {
+      params.delete("__path");
+      const rest = params.toString();
+      req.url = `/api/${subPath}${rest ? `?${rest}` : ""}`;
+    }
+  }
+  return app_default(req, res);
+}
+export {
+  handler as default
+};
