@@ -24,6 +24,11 @@ import type {
 export interface SelfUser {
   id: string;
   email: string;
+  firebaseUid?: string;
+  phoneNumber?: string;
+  emailVerified?: boolean;
+  phoneVerified?: boolean;
+  authProviders?: string[];
   isDemo: boolean;
   role: 'user' | 'moderator';
   displayName: string;
@@ -139,6 +144,18 @@ export const api = {
     request<{ user: SelfUser }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
+    }),
+
+  loginFirebase: (payload: Record<string, unknown>) =>
+    request<{ user: SelfUser; isNewUser: boolean }>('/api/auth/firebase', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  syncFirebaseVerification: (idToken: string) =>
+    request<{ user: SelfUser }>('/api/me/verify-firebase', {
+      method: 'POST',
+      body: JSON.stringify({ idToken }),
     }),
 
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),

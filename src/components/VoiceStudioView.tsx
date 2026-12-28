@@ -3,6 +3,12 @@ import { AlertCircle, Check, Headphones, Mic, Pause, Play, Plus, Sparkles, Squar
 import type { ProfileQuestion, VoiceMeasuredFeatures, VoiceRecording, VoiceTag } from '../../shared/types.ts';
 import { RECORDING_PROMPTS } from '../../shared/types.ts';
 import { api, ApiError, type SelfUser } from '../lib/api.ts';
+import {
+  isFirestoreActive,
+  removeVoiceClipMetadata,
+  syncPublicProfile,
+  syncVoiceClipMetadata,
+} from '../lib/firestoreService.ts';
 import { blobToDataUrl, formatDuration, measureAudioBlob } from '../lib/audio.ts';
 import { AudioPlayer } from './AudioPlayer.tsx';
 import { BotanicalCorner } from './Illustrations.tsx';
@@ -202,7 +208,12 @@ export function VoiceStudioView({
         accompanyingText,
         measured,
       });
-      onRecordingsChange([res.recording, ...recordings]);
+      const nextRecs = [res.recording, ...recordings];
+      onRecordingsChange(nextRecs);
+      if (isFirestoreActive(user)) {
+        syncVoiceClipMetadata(res.recording).catch(() => undefined);
+        syncPublicProfile(user, nextRecs).catch(() => undefined);
+      }
       handleDiscard();
       setAccompanyingText('');
       onNotice('Recording saved to your profile.', 'success');
@@ -219,7 +230,12 @@ export function VoiceStudioView({
     try {
       const hint = transcriptHints[recId]?.trim();
       const res = await api.analyzeRecording(recId, hint);
-      onRecordingsChange(recordings.map((r) => (r.id === recId ? res.recording : r)));
+      const nextRecs = recordings.map((r) => (r.id === recId ? res.recording : r));
+      onRecordingsChange(nextRecs);
+      if (isFirestoreActive(user)) {
+        syncVoiceClipMetadata(res.recording).catch(() => undefined);
+        syncPublicProfile(user, nextRecs).catch(() => undefined);
+      }
       onNotice(
         `Analysis complete${res.sourceModel ? ` (${res.sourceModel})` : ''}. Review or edit your descriptive tags below.`,
         'success'
@@ -236,7 +252,12 @@ export function VoiceStudioView({
   const updateRecTags = async (rec: VoiceRecording, nextTags: VoiceTag[]) => {
     try {
       const res = await api.updateRecording(rec.id, { tags: nextTags });
-      onRecordingsChange(recordings.map((r) => (r.id === rec.id ? res.recording : r)));
+      const nextRecs = recordings.map((r) => (r.id === rec.id ? res.recording : r));
+      onRecordingsChange(nextRecs);
+      if (isFirestoreActive(user)) {
+        syncVoiceClipMetadata(res.recording).catch(() => undefined);
+        syncPublicProfile(user, nextRecs).catch(() => undefined);
+      }
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not update tags.', 'error');
     }
@@ -245,7 +266,12 @@ export function VoiceStudioView({
   const handleDeleteRec = async (id: string) => {
     try {
       await api.deleteRecording(id);
-      onRecordingsChange(recordings.filter((r) => r.id !== id));
+      const nextRecs = recordings.filter((r) => r.id !== id);
+      onRecordingsChange(nextRecs);
+      if (isFirestoreActive(user)) {
+        removeVoiceClipMetadata(id).catch(() => undefined);
+        syncPublicProfile(user, nextRecs).catch(() => undefined);
+      }
       onNotice('Recording deleted.', 'info');
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not delete recording.', 'error');

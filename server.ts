@@ -40,6 +40,7 @@ import {
   updateMeetingInterest,
 } from './server/domain.ts';
 import { getDiscoveryFeed } from './server/recommendation.ts';
+import { verifyFirebaseIdToken } from './server/firebaseAuth.ts';
 import { analyzeWithSarvam, isSarvamConfigured } from './server/sarvam.ts';
 import { AUDIO_DIR, EVIDENCE_DIR, PHOTOS_DIR, loadStore, saveStore } from './server/store.ts';
 
@@ -417,6 +418,192 @@ app.post('/api/auth/login', (req, res) => {
     }
     setSessionCookie(req, res, user.id);
     res.json({ user: sanitizeUserSelf(user) });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/auth/firebase', async (req, res) => {
+  try {
+    const body = req.body as {
+      idToken?: string;
+      mode?: 'login' | 'signup';
+      displayName?: string;
+      dateOfBirth?: string;
+      ageConfirmed18Plus?: boolean;
+      gender?: Gender;
+      locationCity?: string;
+      languages?: string[];
+      intentions?: RelationshipIntention[];
+      interests?: string[];
+      bio?: string;
+      avatarId?: AvatarId;
+      aiVoiceConsent?: boolean;
+      preferences?: {
+        genderPreferences?: Gender[];
+        minAge?: number;
+        maxAge?: number;
+        maxDistanceKm?: number;
+        showLocationInDiscovery?: boolean;
+        communicationPreferences?: string[];
+      };
+    };
+
+    if (!body.idToken || typeof body.idToken !== 'string') {
+      throw new DomainError('Firebase ID token is required.', 400);
+    }
+
+    let decoded;
+    try {
+      decoded = await verifyFirebaseIdToken(body.idToken);
+    } catch {
+      throw new DomainError('Could not verify your Firebase session token. Please sign in again.', 401);
+    }
+
+    const store = loadStore();
+    const cleanEmail = (decoded.email ?? '').trim().toLowerCase();
+    const cleanPhone = (decoded.phoneNumber ?? '').trim();
+    const provider = decoded.signInProvider ?? 'firebase';
+
+    let user = store.users.find(
+      (u) =>
+        !u.isDemo &&
+        (u.firebaseUid === decoded.uid ||
+          (cleanEmail && u.email.toLowerCase() === cleanEmail) ||
+          (cleanPhone && u.phoneNumber === cleanPhone))
+    );
+
+    if (user) {
+      user.firebaseUid = decoded.uid;
+      if (cleanEmail && (!user.email || user.email.endsWith('@phone.choimilo.local'))) {
+        user.email = cleanEmail;
+      }
+      if (cleanPhone) {
+        user.phoneNumber = cleanPhone;
+        user.phoneVerified = true;
+      }
+      if (decoded.emailVerified) {
+        user.emailVerified = true;
+      }
+      const providers = new Set([...(user.authProviders ?? []), provider]);
+      user.authProviders = Array.from(providers).slice(0, 6);
+      user.updatedAt = nowIso();
+      saveStore(store);
+      setSessionCookie(req, res, user.id);
+      res.json({ user: sanitizeUserSelf(user), isNewUser: false });
+      return;
+    }
+
+    // Creating a new account: enforce mandatory verification (phone OTP or verified provider like Google)
+    const isVerifiedForSignup = Boolean(cleanPhone) || decoded.emailVerified === true;
+    if (!isVerifiedForSignup) {
+      throw new DomainError(
+        'OTP verification is required before creating your Choi Milo account. Please verify your phone number with the 6-digit SMS code.',
+        403
+      );
+    }
+
+    if (body.mode === 'signup') {
+      const dob = body.dateOfBirth ?? '';
+      const age = computeAgeFromDob(dob);
+      if (!body.ageConfirmed18Plus || age < 18) {
+        throw new DomainError('You must confirm you are 18 or older to join Choi Milo.', 400);
+      }
+    }
+
+    const dob = body.dateOfBirth && computeAgeFromDob(body.dateOfBirth) >= 18 ? body.dateOfBirth : '1998-05-15';
+    const age = computeAgeFromDob(dob);
+    const derivedName =
+      (body.displayName ?? decoded.name ?? (cleanEmail ? cleanEmail.split('@')[0] : '')).trim() ||
+      (cleanPhone ? `Member ${cleanPhone.slice(-4)}` : 'New Member');
+
+    const fallbackEmail =
+      cleanEmail || `${decoded.uid.slice(0, 12).toLowerCase()}@phone.choimilo.local`;
+
+    user = {
+      id: `u-${crypto.randomUUID().slice(0, 12)}`,
+      email: fallbackEmail,
+      firebaseUid: decoded.uid,
+      phoneNumber: cleanPhone || undefined,
+      emailVerified: decoded.emailVerified,
+      phoneVerified: Boolean(cleanPhone),
+      authProviders: [provider],
+      isDemo: false,
+      role: 'user',
+      displayName: derivedName.slice(0, 60),
+      dateOfBirth: dob,
+      age,
+      ageConfirmed18Plus: true,
+      gender: body.gender ?? 'other',
+      locationCity: (body.locationCity ?? 'Somewhere').trim().slice(0, 80),
+      languages:
+        Array.isArray(body.languages) && body.languages.length > 0 ? body.languages : ['English'],
+      intentions: Array.isArray(body.intentions) ? body.intentions : ['thoughtful-dating'],
+      interests: Array.isArray(body.interests) ? body.interests : [],
+      bio: (body.bio ?? '').trim().slice(0, 600),
+      avatarId: body.avatarId ?? 'kitty',
+      aiVoiceConsent: Boolean(body.aiVoiceConsent),
+      preferences: {
+        genderPreferences: body.preferences?.genderPreferences ?? ['woman', 'man', 'non-binary', 'other'],
+        minAge: Math.max(18, Number(body.preferences?.minAge ?? 18)),
+        maxAge: Math.min(99, Math.max(18, Number(body.preferences?.maxAge ?? 45))),
+        maxDistanceKm: Math.max(5, Number(body.preferences?.maxDistanceKm ?? 250)),
+        showLocationInDiscovery: body.preferences?.showLocationInDiscovery ?? true,
+        communicationPreferences: body.preferences?.communicationPreferences ?? [],
+      },
+      questionsToAsk: [],
+      onboardingCompleted: true,
+      blockedUserIds: [],
+      moderationStatus: 'active',
+      postRevealExitCount: 0,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+
+    store.users.push(user);
+    saveStore(store);
+    setSessionCookie(req, res, user.id);
+    res.status(201).json({ user: sanitizeUserSelf(user), isNewUser: true });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/me/verify-firebase', async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const { idToken } = req.body as { idToken?: string };
+    if (!idToken || typeof idToken !== 'string') {
+      throw new DomainError('Firebase ID token is required.', 400);
+    }
+    let decoded;
+    try {
+      decoded = await verifyFirebaseIdToken(idToken);
+    } catch {
+      throw new DomainError('Could not verify your refreshed Firebase token.', 401);
+    }
+    const store = loadStore();
+    const target = store.users.find((u) => u.id === user.id);
+    if (!target) throw new DomainError('User not found.', 404);
+    if (target.firebaseUid && target.firebaseUid !== decoded.uid) {
+      throw new DomainError('This Firebase account does not match your signed-in profile.', 403);
+    }
+    target.firebaseUid = decoded.uid;
+    if (decoded.email) target.email = decoded.email.trim().toLowerCase();
+    if (decoded.emailVerified) target.emailVerified = true;
+    if (decoded.phoneNumber) {
+      target.phoneNumber = decoded.phoneNumber;
+      target.phoneVerified = true;
+    }
+    if (decoded.signInProvider) {
+      target.authProviders = Array.from(
+        new Set([...(target.authProviders ?? []), decoded.signInProvider])
+      ).slice(0, 6);
+    }
+    target.updatedAt = nowIso();
+    saveStore(store);
+    res.json({ user: sanitizeUserSelf(target) });
   } catch (err) {
     handleError(res, err);
   }

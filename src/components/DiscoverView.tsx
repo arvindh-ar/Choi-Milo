@@ -17,7 +17,15 @@ import type {
   DiscoverySource,
   MatchSummaryView,
 } from '../../shared/types.ts';
-import { api } from '../lib/api.ts';
+import { api, type SelfUser } from '../lib/api.ts';
+import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
+import {
+  fetchDiscoveryPage,
+  fetchFullProfileDetails,
+  isFirestoreActive,
+  recordSwipeAndMaybeMatch,
+  resetFirestorePasses,
+} from '../lib/firestoreService.ts';
 import { AudioPlayer } from './AudioPlayer.tsx';
 import {
   BotanicalDivider,
@@ -27,6 +35,7 @@ import {
 } from './Illustrations.tsx';
 
 interface DiscoverViewProps {
+  user: SelfUser;
   mode: DiscoverySource;
   onModeChange: (m: DiscoverySource) => void;
   onMatchCreated: (match: MatchSummaryView) => void;
@@ -35,6 +44,7 @@ interface DiscoverViewProps {
 }
 
 export function DiscoverView({
+  user,
   mode,
   onModeChange,
   onMatchCreated,
@@ -43,26 +53,76 @@ export function DiscoverView({
 }: DiscoverViewProps) {
   const [items, setItems] = useState<DiscoveryRecommendation[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [detailProfile, setDetailProfile] = useState<DiscoveryRecommendation | null>(null);
   const [expandedScores, setExpandedScores] = useState<Record<string, boolean>>({});
   const [actingId, setActingId] = useState<string | null>(null);
+  const cursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
 
   const [dragX, setDragX] = useState(0);
   const [dragY, setDragY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
+  const useFs = isFirestoreActive(user);
 
   const loadFeed = async (src: DiscoverySource) => {
     setLoading(true);
     setError(null);
+    cursorRef.current = null;
     try {
-      const res = await api.getDiscovery(src);
-      setItems(res.items);
+      if (useFs) {
+        const page = await fetchDiscoveryPage(user, src, { pageSize: 15, cursor: null });
+        cursorRef.current = page.cursor;
+        setHasMore(page.hasMore);
+        setItems(page.items);
+      } else {
+        const res = await api.getDiscovery(src);
+        setHasMore(false);
+        setItems(res.items);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load discovery profiles.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleLoadMore = async () => {
+    if (!useFs || !hasMore || loadingMore || !cursorRef.current) return;
+    setLoadingMore(true);
+    try {
+      const page = await fetchDiscoveryPage(user, mode, { pageSize: 15, cursor: cursorRef.current });
+      cursorRef.current = page.cursor;
+      setHasMore(page.hasMore);
+      setItems((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...page.items.filter((x) => !seen.has(x.id))];
+      });
+    } catch {
+      onNotice('Could not load additional profiles right now.', 'error');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const openFullCard = async (profile: DiscoveryRecommendation) => {
+    setDetailProfile(profile);
+    if (useFs) {
+      const details = await fetchFullProfileDetails(profile.id);
+      if (details.voiceRecordings.length > 0 || details.answers.length > 0) {
+        setDetailProfile((curr) =>
+          curr && curr.id === profile.id
+            ? {
+                ...curr,
+                voiceRecordings:
+                  details.voiceRecordings.length > 0 ? details.voiceRecordings : curr.voiceRecordings,
+                answers: details.answers.length > 0 ? details.answers : curr.answers,
+              }
+            : curr
+        );
+      }
     }
   };
 
@@ -71,7 +131,8 @@ export function DiscoverView({
     setDragY(0);
     setIsDragging(false);
     loadFeed(mode);
-  }, [mode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, useFs, user.id]);
 
   const handleAction = async (
     profile: DiscoveryRecommendation,
@@ -81,7 +142,9 @@ export function DiscoverView({
     if (actingId) return;
     setActingId(profile.id);
     try {
-      const res = await api.discoveryAction(profile.id, action, source);
+      const res = useFs
+        ? await recordSwipeAndMaybeMatch(profile.id, action, source)
+        : await api.discoveryAction(profile.id, action, source);
       if (action === 'save') {
         setItems((prev) =>
           prev.map((it) => (it.id === profile.id ? { ...it, isSaved: res.saved } : it))
@@ -111,7 +174,11 @@ export function DiscoverView({
 
   const handleResetPasses = async () => {
     try {
-      await api.resetPasses();
+      if (useFs) {
+        await resetFirestorePasses();
+      } else {
+        await api.resetPasses();
+      }
       await loadFeed(mode);
       onNotice('Passed profiles restored for re-discovery.', 'info');
     } catch (err) {
@@ -213,14 +280,26 @@ export function DiscoverView({
           <p className="mx-auto max-w-md text-sm text-[var(--text-secondary)]">
             Every eligible profile matching your age and gender preferences has been seen or matched. You can restore passed profiles or adjust preferences in Profile.
           </p>
-          <button
-            type="button"
-            onClick={handleResetPasses}
-            className="inline-flex items-center gap-2 rounded-full border border-[var(--border-strong)] px-5 py-2.5 text-xs font-medium hover:bg-[var(--bg-surface-muted)] cursor-pointer"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>Restore passed profiles</span>
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            {hasMore && (
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={handleLoadMore}
+                className="inline-flex items-center gap-2 rounded-full bg-[#684637] px-5 py-2.5 text-xs font-medium text-[#FBF1E6] disabled:opacity-50 cursor-pointer"
+              >
+                <span>{loadingMore ? 'Loading more…' : 'Load more voices'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleResetPasses}
+              className="inline-flex items-center gap-2 rounded-full border border-[var(--border-strong)] px-5 py-2.5 text-xs font-medium hover:bg-[var(--bg-surface-muted)] cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Restore passed profiles</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -350,7 +429,7 @@ export function DiscoverView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setDetailProfile(profile)}
+                      onClick={() => openFullCard(profile)}
                       className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] cursor-pointer"
                     >
                       <Info className="h-3.5 w-3.5" />
@@ -382,6 +461,18 @@ export function DiscoverView({
               </article>
             );
           })}
+          {hasMore && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={handleLoadMore}
+                className="inline-flex items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-6 py-2.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-well)] disabled:opacity-50 cursor-pointer"
+              >
+                <span>{loadingMore ? 'Loading more voices…' : 'Load more voices'}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -528,7 +619,7 @@ export function DiscoverView({
                   <button
                     type="button"
                     aria-label="Open full profile card"
-                    onClick={() => setDetailProfile(currentCard)}
+                    onClick={() => openFullCard(currentCard)}
                     className="flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)] transition-transform hover:scale-105 cursor-pointer"
                   >
                     <Info className="h-4 w-4" />

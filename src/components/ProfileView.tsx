@@ -14,6 +14,12 @@ import {
   LANGUAGE_OPTIONS,
 } from '../../shared/types.ts';
 import { api, type SelfUser } from '../lib/api.ts';
+import {
+  isFirestoreActive,
+  removeProfileAnswerMetadata,
+  syncProfileAnswerMetadata,
+  syncPublicProfile,
+} from '../lib/firestoreService.ts';
 import { blobToDataUrl } from '../lib/audio.ts';
 import { VintageAvatar } from './Illustrations.tsx';
 
@@ -93,6 +99,9 @@ export function ProfileView({
         },
       });
       onUserChange(res.user);
+      if (isFirestoreActive(res.user)) {
+        syncPublicProfile(res.user, recordings, answers).catch(() => undefined);
+      }
       onNotice('Profile updated.', 'success');
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Failed to save profile.', 'error');
@@ -112,6 +121,9 @@ export function ProfileView({
       const dataUrl = await blobToDataUrl(file);
       const res = await api.uploadPrivatePhoto(dataUrl, file.name);
       onUserChange(res.user);
+      if (isFirestoreActive(res.user)) {
+        syncPublicProfile(res.user, recordings, answers).catch(() => undefined);
+      }
       onNotice('Private photo saved. It stays locked until mutual reveal.', 'success');
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Photo upload failed.', 'error');
@@ -144,7 +156,12 @@ export function ProfileView({
         voiceRecordingId: attachedVoiceId || undefined,
         visibleInDiscovery: ansVisible,
       });
-      onAnswersChange([res.answer, ...answers.filter((a) => a.id !== res.answer.id)]);
+      const nextAnswers = [res.answer, ...answers.filter((a) => a.id !== res.answer.id)];
+      onAnswersChange(nextAnswers);
+      if (isFirestoreActive(user)) {
+        syncProfileAnswerMetadata(res.answer).catch(() => undefined);
+        syncPublicProfile(user, recordings, nextAnswers).catch(() => undefined);
+      }
       setWrittenAnswer('');
       setAttachedVoiceId('');
       onNotice('Answer saved to your correspondence card.', 'success');
@@ -163,7 +180,12 @@ export function ProfileView({
         voiceRecordingId: ans.voiceRecordingId,
         visibleInDiscovery: !ans.visibleInDiscovery,
       });
-      onAnswersChange(answers.map((a) => (a.id === ans.id ? res.answer : a)));
+      const nextAnswers = answers.map((a) => (a.id === ans.id ? res.answer : a));
+      onAnswersChange(nextAnswers);
+      if (isFirestoreActive(user)) {
+        syncProfileAnswerMetadata(res.answer).catch(() => undefined);
+        syncPublicProfile(user, recordings, nextAnswers).catch(() => undefined);
+      }
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not update visibility.', 'error');
     }
@@ -172,7 +194,12 @@ export function ProfileView({
   const handleDeleteAnswer = async (id: string) => {
     try {
       await api.deleteAnswer(id);
-      onAnswersChange(answers.filter((a) => a.id !== id));
+      const nextAnswers = answers.filter((a) => a.id !== id);
+      onAnswersChange(nextAnswers);
+      if (isFirestoreActive(user)) {
+        removeProfileAnswerMetadata(id).catch(() => undefined);
+        syncPublicProfile(user, recordings, nextAnswers).catch(() => undefined);
+      }
       onNotice('Answer deleted.', 'info');
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not delete answer.', 'error');
