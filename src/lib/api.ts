@@ -334,4 +334,42 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+
+  moderateText: (text: string, context?: string) =>
+    request<{ safe: boolean; model: string }>('/api/sarvam/moderate', {
+      method: 'POST',
+      body: JSON.stringify({ text, context }),
+    }),
+
+  translateText: (text: string, targetLanguage: string, sourceLanguage?: string) =>
+    request<{ translatedText: string; targetLanguageCode: string; model: string }>(
+      '/api/sarvam/translate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ text, targetLanguage, sourceLanguage }),
+      }
+    ),
+
+  synthesizeSpeech: (text: string, targetLanguage?: string) =>
+    request<{ audioDataUrl: string; model: string }>('/api/sarvam/tts', {
+      method: 'POST',
+      body: JSON.stringify({ text, targetLanguage }),
+    }),
+
+  suggestIcebreaker: (payload: {
+    sharedInterests?: string[];
+    sharedLanguages?: string[];
+    partnerBio?: string;
+  }) =>
+    request<{ question: string; model: string }>('/api/sarvam/icebreaker', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  polishBio: (payload: { bio: string; interests?: string[]; languages?: string[] }) =>
+    request<{ bio: string; model: string }>('/api/sarvam/polish-bio', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
+

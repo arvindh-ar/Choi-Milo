@@ -138,7 +138,7 @@ export function OnboardingView({
   const [bio, setBio] = useState('');
   const [avatarId, setAvatarId] = useState<AvatarId>('kitty');
   const [privatePhotoDataUrl, setPrivatePhotoDataUrl] = useState<string | null>(null);
-  const [aiVoiceConsent, setAiVoiceConsent] = useState(false);
+  const [aiVoiceConsent] = useState(true);
 
   useEffect(() => {
     if (initialResetOobCode) {
@@ -1306,17 +1306,9 @@ export function OnboardingView({
                         <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handlePhotoFile} />
                       </label>
                     </div>
-                    <label className="flex items-start gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3 text-[11px] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={aiVoiceConsent}
-                        onChange={(e) => setAiVoiceConsent(e.target.checked)}
-                        className="mt-0.5 accent-[#A96B63]"
-                      />
-                      <span className="leading-relaxed text-[var(--text-secondary)]">
-                        I consent to optional server-side Sarvam AI processing (Saaras v3 transcription, optional Prism safety check, and 105B communication-style tagging) when I press Analyze in Voice Studio.
-                      </span>
-                    </label>
+                    <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                      By entering Choi Milo, you agree to server-side <span className="font-medium text-[var(--text-primary)]">Sarvam AI</span> processing (required Saaras v3 voice transcription, Prism safety moderation, 105B tagging, translation, and TTS playback) to keep conversations authentic and safe.
+                    </div>
                     <button
                       type="button"
                       disabled={busy}

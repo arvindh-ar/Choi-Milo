@@ -8,12 +8,15 @@ import {
   Flag,
   Flower2,
   Heart,
+  Languages,
   Lock,
   MessageCircle,
   Mic,
   Send,
   ShieldAlert,
+  Sparkles,
   Unlock,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {
@@ -113,6 +116,10 @@ export function LettersView({
   const [mobileShowThread, setMobileShowThread] = useState<boolean>(Boolean(selectedMatchId));
   const [partnerOnline, setPartnerOnline] = useState(false);
   const [liveMilestones, setLiveMilestones] = useState<MatchSummaryView['milestones'] | null>(null);
+  const [suggestingQuestion, setSuggestingQuestion] = useState(false);
+  const [translations, setTranslations] = useState<Record<string, string>>({});
+  const [translatingId, setTranslatingId] = useState<string | null>(null);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const useFs = isFirestoreActive(user);
@@ -197,12 +204,66 @@ export function LettersView({
     onMatchesChange(matches.map((m) => (m.match.id === updated.match.id ? updated : m)));
   };
 
+  const handleSuggestQuestion = async () => {
+    if (!activeMatch) return;
+    setSuggestingQuestion(true);
+    try {
+      const sharedInterests = user.interests.filter((i) =>
+        activeMatch.partner.interests.some((pi) => pi.toLowerCase() === i.toLowerCase())
+      );
+      const sharedLanguages = user.languages.filter((l) =>
+        activeMatch.partner.languages.some((pl) => pl.toLowerCase() === l.toLowerCase())
+      );
+      const res = await api.suggestIcebreaker({
+        sharedInterests,
+        sharedLanguages,
+        partnerBio: activeMatch.partner.bio,
+      });
+      setQuestionDraft(res.question);
+      onNotice('Suggested with Sarvam 105B.', 'success');
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Sarvam icebreaker unavailable.', 'error');
+    } finally {
+      setSuggestingQuestion(false);
+    }
+  };
+
+  const handleTranslateMessage = async (msg: Message) => {
+    if (!msg.text || translatingId === msg.id) return;
+    setTranslatingId(msg.id);
+    try {
+      const targetLang = user.languages[0] || 'English';
+      const res = await api.translateText(msg.text, targetLang);
+      setTranslations((prev) => ({ ...prev, [msg.id]: res.translatedText }));
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Sarvam translation unavailable.', 'error');
+    } finally {
+      setTranslatingId(null);
+    }
+  };
+
+  const handleSpeakMessage = async (msg: Message) => {
+    if (!msg.text || speakingId === msg.id) return;
+    setSpeakingId(msg.id);
+    try {
+      const res = await api.synthesizeSpeech(msg.text, user.languages[0] || 'English');
+      const audio = new Audio(res.audioDataUrl);
+      audio.onended = () => setSpeakingId(null);
+      audio.onerror = () => setSpeakingId(null);
+      await audio.play();
+    } catch (err) {
+      setSpeakingId(null);
+      onNotice(err instanceof Error ? err.message : 'Sarvam voice playback unavailable.', 'error');
+    }
+  };
+
   const handleSubmitQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeMatch) return;
     setSubmittingExchange(true);
     try {
       if (useFs) {
+        await api.moderateText(questionDraft, 'match question');
         await submitMatchQuestionFs(activeMatch.match.id, questionDraft);
       } else {
         const res = await api.submitQuestion(activeMatch.match.id, questionDraft);
@@ -222,6 +283,9 @@ export function LettersView({
     setSubmittingExchange(true);
     try {
       if (useFs) {
+        if (answerText.trim()) {
+          await api.moderateText(answerText, 'match answer');
+        }
         const res = await submitMatchAnswerFs(activeMatch.match.id, {
           text: answerText,
           voiceRecordingId: answerVoiceId || undefined,
@@ -262,6 +326,7 @@ export function LettersView({
     setSending(true);
     try {
       if (useFs) {
+        await api.moderateText(composerText, 'chat message');
         await sendRealtimeMessageFs(activeMatch.match.id, {
           kind: 'text',
           text: composerText,
@@ -801,13 +866,24 @@ export function LettersView({
                           placeholder="Write your own thoughtful question…"
                           className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3.5 py-2.5 text-sm"
                         />
-                        <button
-                          type="submit"
-                          disabled={submittingExchange}
-                          className="rounded-full bg-[#684637] px-5 py-2 text-xs font-medium text-[#FBF1E6] cursor-pointer"
-                        >
-                          Send question
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="submit"
+                            disabled={submittingExchange}
+                            className="rounded-full bg-[#684637] px-5 py-2 text-xs font-medium text-[#FBF1E6] cursor-pointer"
+                          >
+                            Send question
+                          </button>
+                          <button
+                            type="button"
+                            disabled={suggestingQuestion}
+                            onClick={handleSuggestQuestion}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-well)] disabled:opacity-50 cursor-pointer"
+                          >
+                            <Sparkles className="h-3 w-3 text-[#A96B63]" />
+                            <span>{suggestingQuestion ? 'Thinking…' : 'Suggest with Sarvam'}</span>
+                          </button>
+                        </div>
                       </form>
                     ) : (
                       <div className="stationery-inset rounded-2xl p-4 text-sm">
@@ -907,10 +983,41 @@ export function LettersView({
                                 />
                               )}
                               {msg.text && <p className="leading-relaxed">{msg.text}</p>}
+                              {translations[msg.id] && (
+                                <p className="border-t border-current/15 pt-1.5 text-xs italic opacity-90">
+                                  {translations[msg.id]}
+                                </p>
+                              )}
                             </div>
-                            <p className="mt-1 px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
-                              {formatTime(msg.createdAt)}
-                            </p>
+                            <div className="mt-1 flex items-center gap-2 px-1">
+                              <p className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
+                                {formatTime(msg.createdAt)}
+                              </p>
+                              {!mine && msg.text && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={translatingId === msg.id}
+                                    onClick={() => handleTranslateMessage(msg)}
+                                    title="Translate with Sarvam AI"
+                                    className="inline-flex items-center gap-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                  >
+                                    <Languages className="h-3 w-3" />
+                                    <span>{translatingId === msg.id ? '…' : 'Translate'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={speakingId === msg.id}
+                                    onClick={() => handleSpeakMessage(msg)}
+                                    title="Play with Sarvam voice"
+                                    className="inline-flex items-center gap-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                  >
+                                    <Volume2 className="h-3 w-3" />
+                                    <span>{speakingId === msg.id ? 'Playing' : 'Listen'}</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </div>
                         );
                       })}

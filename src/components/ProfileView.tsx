@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Eye, EyeOff, Lock, Plus, Shield, Trash2, Upload } from 'lucide-react';
+import { Check, Eye, EyeOff, Lock, Plus, Shield, Sparkles, Trash2, Upload } from 'lucide-react';
 import type {
   AvatarId,
   Gender,
@@ -60,7 +60,6 @@ export function ProfileView({
   const [maxAge, setMaxAge] = useState(user.preferences.maxAge);
   const [showLocation, setShowLocation] = useState(user.preferences.showLocationInDiscovery);
   const [commPrefs, setCommPrefs] = useState<string[]>(user.preferences.communicationPreferences);
-  const [aiVoiceConsent, setAiVoiceConsent] = useState(user.aiVoiceConsent);
   const [questionsToAsk, setQuestionsToAsk] = useState<string[]>(user.questionsToAsk);
   const [newAskQ, setNewAskQ] = useState('');
   const [saving, setSaving] = useState(false);
@@ -71,6 +70,24 @@ export function ProfileView({
   const [writtenAnswer, setWrittenAnswer] = useState('');
   const [attachedVoiceId, setAttachedVoiceId] = useState('');
   const [ansVisible, setAnsVisible] = useState(true);
+  const [polishingBio, setPolishingBio] = useState(false);
+
+  const handlePolishBio = async () => {
+    if (bio.trim().length < 12) {
+      onNotice('Write at least a sentence before polishing with Sarvam AI.', 'info');
+      return;
+    }
+    setPolishingBio(true);
+    try {
+      const res = await api.polishBio({ bio, interests, languages });
+      setBio(res.bio);
+      onNotice('Bio gently refined with Sarvam 105B. Click Save profile to apply.', 'success');
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Sarvam AI bio polish unavailable.', 'error');
+    } finally {
+      setPolishingBio(false);
+    }
+  };
 
   const toggle = <T extends string>(arr: T[], val: T, setter: (v: T[]) => void) => {
     setter(arr.includes(val) ? arr.filter((x) => x !== val) : [...arr, val]);
@@ -87,7 +104,7 @@ export function ProfileView({
         languages,
         interests,
         intentions,
-        aiVoiceConsent,
+        aiVoiceConsent: true,
         questionsToAsk,
         preferences: {
           ...user.preferences,
@@ -300,15 +317,26 @@ export function ProfileView({
               className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-sm"
             />
           </label>
-          <label className="block space-y-1 text-sm sm:col-span-2">
-            <span className="text-xs text-[var(--text-secondary)]">Written biography</span>
+          <div className="space-y-1.5 text-sm sm:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-[var(--text-secondary)]">Written biography</span>
+              <button
+                type="button"
+                disabled={polishingBio}
+                onClick={handlePolishBio}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-well)] disabled:opacity-50 cursor-pointer"
+              >
+                <Sparkles className="h-3 w-3 text-[#A96B63]" />
+                <span>{polishingBio ? 'Polishing…' : 'Polish with Sarvam'}</span>
+              </button>
+            </div>
             <textarea
               rows={3}
               value={bio}
               onChange={(e) => setBio(e.target.value)}
               className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-sm"
             />
-          </label>
+          </div>
         </div>
 
         <div className="space-y-4">
@@ -480,10 +508,9 @@ export function ProfileView({
               <input type="checkbox" checked={showLocation} onChange={(e) => setShowLocation(e.target.checked)} className="accent-[#A96B63]" />
               <span>Display my city name on discovery cards</span>
             </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={aiVoiceConsent} onChange={(e) => setAiVoiceConsent(e.target.checked)} className="accent-[#A96B63]" />
-              <span>Allow optional Sarvam AI voice processing when I trigger analysis in Voice Studio</span>
-            </label>
+            <p className="text-xs text-[var(--text-muted)]">
+              Sarvam AI voice transcription, Prism safety checks, and communication tagging are required across Choi Milo.
+            </p>
           </div>
         </div>
 

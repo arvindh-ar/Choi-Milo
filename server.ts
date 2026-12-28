@@ -41,7 +41,15 @@ import {
 } from './server/domain.ts';
 import { getDiscoveryFeed } from './server/recommendation.ts';
 import { verifyFirebaseIdToken } from './server/firebaseAuth.ts';
-import { analyzeWithSarvam, isSarvamConfigured } from './server/sarvam.ts';
+import {
+  analyzeWithSarvam,
+  isSarvamConfigured,
+  moderateTextWithSarvam,
+  polishBioWithSarvam,
+  suggestIcebreakerWithSarvam,
+  synthesizeSpeechWithSarvam,
+  translateWithSarvam,
+} from './server/sarvam.ts';
 import { AUDIO_DIR, EVIDENCE_DIR, PHOTOS_DIR, loadStore, saveStore } from './server/store.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -380,7 +388,7 @@ app.post('/api/auth/signup', (req, res) => {
       interests: Array.isArray(body.interests) ? body.interests : [],
       bio: (body.bio ?? '').trim(),
       avatarId: body.avatarId ?? 'kitty',
-      aiVoiceConsent: Boolean(body.aiVoiceConsent),
+      aiVoiceConsent: body.aiVoiceConsent !== false,
       preferences: {
         genderPreferences: body.preferences?.genderPreferences ?? ['woman', 'man', 'non-binary', 'other'],
         minAge: Math.max(18, Number(body.preferences?.minAge ?? 18)),
@@ -542,7 +550,7 @@ app.post('/api/auth/firebase', async (req, res) => {
       interests: Array.isArray(body.interests) ? body.interests : [],
       bio: (body.bio ?? '').trim().slice(0, 600),
       avatarId: body.avatarId ?? 'kitty',
-      aiVoiceConsent: Boolean(body.aiVoiceConsent),
+      aiVoiceConsent: body.aiVoiceConsent !== false,
       preferences: {
         genderPreferences: body.preferences?.genderPreferences ?? ['woman', 'man', 'non-binary', 'other'],
         minAge: Math.max(18, Number(body.preferences?.minAge ?? 18)),
@@ -615,7 +623,17 @@ app.post('/api/auth/logout', (req, res) => {
 });
 
 // ---- Profile & Preferences ----
-app.patch('/api/me', (req, res) => {
+async function assertSarvamSafe(text: string, context: string): Promise<void> {
+  const result = await moderateTextWithSarvam(text, context);
+  if (!result.ok) {
+    throw new DomainError(
+      result.error || 'Content did not pass mandatory Sarvam Prism safety moderation.',
+      result.statusCode ?? 503
+    );
+  }
+}
+
+app.patch('/api/me', async (req, res) => {
   try {
     const user = requireAuth(req, res);
     if (!user) return;
@@ -639,9 +657,15 @@ app.patch('/api/me', (req, res) => {
     if (Array.isArray(body.languages)) target.languages = body.languages.filter((x) => typeof x === 'string').slice(0, 8);
     if (Array.isArray(body.intentions)) target.intentions = body.intentions.slice(0, 4);
     if (Array.isArray(body.interests)) target.interests = body.interests.filter((x) => typeof x === 'string').slice(0, 12);
-    if (typeof body.bio === 'string') target.bio = body.bio.trim().slice(0, 600);
+    if (typeof body.bio === 'string') {
+      const nextBio = body.bio.trim().slice(0, 600);
+      if (nextBio && nextBio !== target.bio) {
+        await assertSarvamSafe(nextBio, 'dating profile biography');
+      }
+      target.bio = nextBio;
+    }
     if (body.avatarId) target.avatarId = body.avatarId;
-    if (typeof body.aiVoiceConsent === 'boolean') target.aiVoiceConsent = body.aiVoiceConsent;
+    if (typeof body.aiVoiceConsent === 'boolean') target.aiVoiceConsent = true;
     if (Array.isArray(body.questionsToAsk)) {
       target.questionsToAsk = body.questionsToAsk
         .map((q) => String(q).trim())
@@ -748,10 +772,18 @@ app.get('/api/voice/recordings', (req, res) => {
   res.json({ recordings, sarvamConfigured: isSarvamConfigured() });
 });
 
-app.post('/api/voice/recordings', (req, res) => {
+app.post('/api/voice/recordings', async (req, res) => {
   try {
     const user = requireAuth(req, res);
     if (!user) return;
+    if (!isSarvamConfigured()) {
+      res.status(503).json({
+        configured: false,
+        error:
+          'Sarvam AI is mandatory for voice recordings on Choi Milo. Please configure SARVAM_API_KEY in server environment secrets.',
+      });
+      return;
+    }
     const body = req.body as {
       dataUrl?: string;
       kind?: 'intro' | 'question-answer' | 'prompt';
@@ -789,6 +821,29 @@ app.post('/api/voice/recordings', (req, res) => {
           }
         : undefined;
 
+    // Mandatory Sarvam AI pipeline on every new voice recording: Saaras v3 STT -> Prism moderation -> 105B tagging
+    const sarvamResult = await analyzeWithSarvam({
+      audioBuffer: buffer,
+      fileName,
+      mimeType: mime,
+      durationSec: measured?.durationSec,
+      languages: user.languages,
+      promptTitle: (body.promptText ?? 'Voice recording').trim().slice(0, 200),
+    });
+    if (!sarvamResult.configured || sarvamResult.error) {
+      if (fs.existsSync(dest)) fs.unlinkSync(dest);
+      res.status(sarvamResult.statusCode ?? 503).json({
+        configured: sarvamResult.configured,
+        error: sarvamResult.error || 'Mandatory Sarvam AI voice analysis failed.',
+      });
+      return;
+    }
+
+    const accompanyingText = (body.accompanyingText ?? '').trim().slice(0, 500);
+    if (accompanyingText) {
+      await assertSarvamSafe(accompanyingText, 'voice card caption');
+    }
+
     const store = loadStore();
     const rec = {
       id: `rec-${crypto.randomUUID().slice(0, 10)}`,
@@ -797,18 +852,25 @@ app.post('/api/voice/recordings', (req, res) => {
       promptId: body.promptId,
       promptText: (body.promptText ?? 'Voice recording').trim().slice(0, 200),
       audioUrl: `/api/audio/${fileName}`,
-      transcript: '',
-      accompanyingText: (body.accompanyingText ?? '').trim().slice(0, 500),
-      analysisSource: 'none' as const,
+      transcript: sarvamResult.transcript ?? '',
+      sampleSpeechText: sarvamResult.transcript ?? undefined,
+      detectedLanguage: sarvamResult.detectedLanguage,
+      speakingRateWpm: sarvamResult.speakingRateWpm,
+      speechMetrics: sarvamResult.speechMetrics,
+      feedback: sarvamResult.feedback,
+      feedbackList: sarvamResult.feedbackList,
+      sourceModel: sarvamResult.sourceModel,
+      accompanyingText,
+      analysisSource: 'sarvam' as const,
       measured,
-      tags: [] as VoiceTag[],
+      tags: (sarvamResult.tags ?? []) as VoiceTag[],
       isDemoSample: false,
       createdAt: nowIso(),
     };
 
     store.voiceRecordings.push(rec);
     saveStore(store);
-    res.status(201).json({ recording: rec });
+    res.status(201).json({ recording: rec, sourceModel: sarvamResult.sourceModel });
   } catch (err) {
     handleError(res, err);
   }
@@ -980,7 +1042,7 @@ app.post('/api/questions', (req, res) => {
   }
 });
 
-app.post('/api/me/answers', (req, res) => {
+app.post('/api/me/answers', async (req, res) => {
   try {
     const user = requireAuth(req, res);
     if (!user) return;
@@ -997,6 +1059,9 @@ app.post('/api/me/answers', (req, res) => {
     if (!questionText) throw new DomainError('Please pick or write a question.', 400);
     if (!writtenAnswer && !body.voiceRecordingId) {
       throw new DomainError('Please add a written answer or attach a voice recording.', 400);
+    }
+    if (writtenAnswer) {
+      await assertSarvamSafe(writtenAnswer, 'profile prompt answer');
     }
 
     const store = loadStore();
@@ -1211,12 +1276,14 @@ app.get('/api/matches/:matchId/messages', (req, res) => {
   }
 });
 
-app.post('/api/matches/:matchId/question', (req, res) => {
+app.post('/api/matches/:matchId/question', async (req, res) => {
   try {
     const user = requireAuth(req, res);
     if (!user) return;
+    const text = String(req.body?.text ?? '');
+    await assertSarvamSafe(text, 'match question');
     const store = loadStore();
-    const match = submitExchangeQuestion(store, req.params.matchId, user.id, String(req.body?.text ?? ''));
+    const match = submitExchangeQuestion(store, req.params.matchId, user.id, text);
     saveStore(store);
     res.json({ match: buildMatchSummary(store, match, user.id) });
   } catch (err) {
@@ -1224,13 +1291,17 @@ app.post('/api/matches/:matchId/question', (req, res) => {
   }
 });
 
-app.post('/api/matches/:matchId/answer', (req, res) => {
+app.post('/api/matches/:matchId/answer', async (req, res) => {
   try {
     const user = requireAuth(req, res);
     if (!user) return;
+    const text = typeof req.body?.text === 'string' ? req.body.text : undefined;
+    if (text?.trim()) {
+      await assertSarvamSafe(text, 'match answer');
+    }
     const store = loadStore();
     const match = submitExchangeAnswer(store, req.params.matchId, user.id, {
-      text: typeof req.body?.text === 'string' ? req.body.text : undefined,
+      text,
       voiceRecordingId:
         typeof req.body?.voiceRecordingId === 'string' ? req.body.voiceRecordingId : undefined,
     });
@@ -1241,21 +1312,126 @@ app.post('/api/matches/:matchId/answer', (req, res) => {
   }
 });
 
-app.post('/api/matches/:matchId/messages', (req, res) => {
+app.post('/api/matches/:matchId/messages', async (req, res) => {
   try {
     const user = requireAuth(req, res);
     if (!user) return;
+    const kind = req.body?.kind === 'voice' ? 'voice' : 'text';
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    if (kind === 'text' && text.trim()) {
+      await assertSarvamSafe(text, 'chat message');
+    }
     const store = loadStore();
     // Enforces server-side question exchange unlock & block check
     assertMessagingAllowed(store, req.params.matchId, user.id);
     const message = sendMessage(store, req.params.matchId, user.id, {
-      kind: req.body?.kind === 'voice' ? 'voice' : 'text',
-      text: typeof req.body?.text === 'string' ? req.body.text : '',
+      kind,
+      text,
       voiceRecordingId:
         typeof req.body?.voiceRecordingId === 'string' ? req.body.voiceRecordingId : undefined,
     });
     saveStore(store);
     res.status(201).json({ message });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// ---- Sarvam AI Platform Endpoints (Moderation, Translation, TTS, Icebreakers, Bio Polish) ----
+app.post('/api/sarvam/moderate', async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    const context = typeof req.body?.context === 'string' ? req.body.context.slice(0, 60) : 'dating correspondence';
+    const result = await moderateTextWithSarvam(text, context);
+    if (!result.ok) {
+      res.status(result.statusCode ?? 503).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/sarvam/translate', async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const result = await translateWithSarvam({
+      text: typeof req.body?.text === 'string' ? req.body.text : '',
+      targetLanguage:
+        typeof req.body?.targetLanguage === 'string'
+          ? req.body.targetLanguage
+          : user.languages[0] || 'English',
+      sourceLanguage:
+        typeof req.body?.sourceLanguage === 'string' ? req.body.sourceLanguage : undefined,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/sarvam/tts', async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const result = await synthesizeSpeechWithSarvam({
+      text: typeof req.body?.text === 'string' ? req.body.text : '',
+      targetLanguage:
+        typeof req.body?.targetLanguage === 'string'
+          ? req.body.targetLanguage
+          : user.languages[0] || 'English',
+    });
+    if (!result.ok) {
+      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/sarvam/icebreaker', async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const result = await suggestIcebreakerWithSarvam({
+      sharedInterests: Array.isArray(req.body?.sharedInterests) ? req.body.sharedInterests : user.interests,
+      sharedLanguages: Array.isArray(req.body?.sharedLanguages) ? req.body.sharedLanguages : user.languages,
+      partnerBio: typeof req.body?.partnerBio === 'string' ? req.body.partnerBio : '',
+    });
+    if (!result.ok) {
+      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/sarvam/polish-bio', async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const result = await polishBioWithSarvam({
+      bio: typeof req.body?.bio === 'string' ? req.body.bio : '',
+      interests: Array.isArray(req.body?.interests) ? req.body.interests : user.interests,
+      languages: Array.isArray(req.body?.languages) ? req.body.languages : user.languages,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
   } catch (err) {
     handleError(res, err);
   }

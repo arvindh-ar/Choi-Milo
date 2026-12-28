@@ -48,13 +48,8 @@ export function SettingsView({
   const [phoneInput, setPhoneInput] = useState(user.phoneNumber || '');
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
-  const [aiConsent, setAiConsent] = useState(user.aiVoiceConsent);
   const confirmRef = useRef<ConfirmationResult | null>(null);
   const recaptchaRef = useRef<ReturnType<typeof createRecaptchaVerifier> | null>(null);
-
-  useEffect(() => {
-    setAiConsent(user.aiVoiceConsent);
-  }, [user.aiVoiceConsent]);
 
   useEffect(() => {
     return () => {
@@ -160,18 +155,6 @@ export function SettingsView({
       onNotice(formatFirebaseAuthError(err), 'error');
     } finally {
       setBusyAction(null);
-    }
-  };
-
-  const handleToggleAiConsent = async (checked: boolean) => {
-    setAiConsent(checked);
-    try {
-      const res = await api.updateProfile({ aiVoiceConsent: checked });
-      onUserChange(res.user);
-      onNotice(checked ? 'AI voice processing enabled.' : 'AI voice processing disabled.', 'info');
-    } catch (err) {
-      setAiConsent(!checked);
-      onNotice(err instanceof Error ? err.message : 'Could not update preference.', 'error');
     }
   };
 
@@ -397,20 +380,17 @@ export function SettingsView({
           </button>
         </div>
 
-        <label className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-3 cursor-pointer">
+        <div className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-3">
           <div>
-            <p className="text-sm font-medium">Sarvam AI voice processing consent</p>
+            <p className="text-sm font-medium">Sarvam AI voice &amp; safety processing</p>
             <p className="text-xs text-[var(--text-secondary)]">
-              Allow optional Saaras v3 transcription, Prism safety check, and 105B tagging in Voice Studio.
+              Required on Choi Milo for Saaras v3 voice transcription, Prism safety checks, 105B tagging, translation, and TTS playback.
             </p>
           </div>
-          <input
-            type="checkbox"
-            checked={aiConsent}
-            onChange={(e) => handleToggleAiConsent(e.target.checked)}
-            className="mt-1 h-4 w-4 accent-[#A96B63]"
-          />
-        </label>
+          <span className="shrink-0 rounded-full bg-[#8B8E76]/20 px-3 py-1 text-[11px] font-medium text-[#5A5F47] dark:text-[#D5D9C3]">
+            Required
+          </span>
+        </div>
 
         <div className="flex items-center justify-between gap-3 pt-1">
           <div>
