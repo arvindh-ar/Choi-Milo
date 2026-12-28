@@ -3,21 +3,27 @@ import {
   Bookmark,
   ChevronDown,
   ChevronUp,
+  Headphones,
   Heart,
   Info,
   Layers,
   Lock,
   Mail,
+  Mic,
   RotateCcw,
   Shield,
+  Sparkles,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {
   DiscoveryRecommendation,
   DiscoverySource,
   MatchSummaryView,
+  VoiceCompatibilityInsight,
 } from '../../shared/types.ts';
 import { api, type SelfUser } from '../lib/api.ts';
+import { SyncedCaption, VoiceSafetyBadge, VoiceVibeBars } from './VoiceMeta.tsx';
 import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   fetchDiscoveryPage,
@@ -65,6 +71,15 @@ export function DiscoverView({
   const [dragY, setDragY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
+  const [audioProgress, setAudioProgress] = useState<Record<string, number>>({});
+  const [voiceInsights, setVoiceInsights] = useState<Record<string, VoiceCompatibilityInsight>>({});
+  const [loadingInsightId, setLoadingInsightId] = useState<string | null>(null);
+  const [handsFree, setHandsFree] = useState(false);
+  const [handsFreeStatus, setHandsFreeStatus] = useState<string>('');
+  const [autoPlaySeq, setAutoPlaySeq] = useState(0);
+  const [voiceCmdActive, setVoiceCmdActive] = useState(false);
+  const handsFreeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const useFs = isFirestoreActive(user);
 
   const loadFeed = async (src: DiscoverySource) => {
@@ -186,6 +201,146 @@ export function DiscoverView({
     }
   };
 
+  const stopHandsFreeSpeech = () => {
+    try {
+      handsFreeAudioRef.current?.pause();
+      handsFreeAudioRef.current = null;
+    } catch {
+      // ignore
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  };
+
+  const announceAndAutoPlay = async (profile: DiscoveryRecommendation) => {
+    stopHandsFreeSpeech();
+    const introText = `Up next: ${profile.displayName}, ${profile.age}. ${profile.compatibility.score} percent match. ${profile.compatibility.sharedInterests.length ? `You both love ${profile.compatibility.sharedInterests.slice(0, 2).join(' and ')}.` : ''}`;
+    setHandsFreeStatus(`Announcing ${profile.displayName}…`);
+    try {
+      const tts = await api.synthesizeSpeech(introText, user.languages[0] || 'English', {
+        speaker: localStorage.getItem('choi_milo_bulbul_voice') || 'anushka',
+        pace: Number(localStorage.getItem('choi_milo_bulbul_pace') || 1),
+      });
+      const el = new Audio(tts.audioDataUrl);
+      handsFreeAudioRef.current = el;
+      el.onended = () => {
+        setHandsFreeStatus(`Playing ${profile.displayName}'s voice intro…`);
+        setAutoPlaySeq((s) => s + 1);
+      };
+      el.onerror = () => {
+        setHandsFreeStatus(`Playing ${profile.displayName}'s voice intro…`);
+        setAutoPlaySeq((s) => s + 1);
+      };
+      await el.play();
+    } catch {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const u = new SpeechSynthesisUtterance(introText);
+        u.onend = () => {
+          setHandsFreeStatus(`Playing ${profile.displayName}'s voice intro…`);
+          setAutoPlaySeq((s) => s + 1);
+        };
+        u.onerror = () => setAutoPlaySeq((s) => s + 1);
+        window.speechSynthesis.speak(u);
+      } else {
+        setHandsFreeStatus(`Playing ${profile.displayName}'s voice intro…`);
+        setAutoPlaySeq((s) => s + 1);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!handsFree) {
+      stopHandsFreeSpeech();
+      recognitionRef.current?.stop();
+      setVoiceCmdActive(false);
+      setHandsFreeStatus('');
+      return;
+    }
+    const target = items[0];
+    if (target) {
+      announceAndAutoPlay(target);
+    } else {
+      setHandsFreeStatus('Reached end of voice stack.');
+    }
+    return () => stopHandsFreeSpeech();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handsFree, items[0]?.id]);
+
+  const toggleVoiceCommands = () => {
+    if (voiceCmdActive) {
+      recognitionRef.current?.stop();
+      setVoiceCmdActive(false);
+      return;
+    }
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        continuous: boolean;
+        interimResults: boolean;
+        lang: string;
+        onresult: (ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void;
+        onend: () => void;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        continuous: boolean;
+        interimResults: boolean;
+        lang: string;
+        onresult: (ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void;
+        onend: () => void;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+    const SR = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SR) {
+      onNotice('Voice commands are not supported in this browser. Use the tap buttons instead.', 'info');
+      return;
+    }
+    const rec = new SR();
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.lang = 'en-IN';
+    rec.onresult = (ev) => {
+      const last = ev.results[ev.results.length - 1]?.[0]?.transcript?.toLowerCase() || '';
+      const active = items[0];
+      if (!active) return;
+      if (last.includes('letter') || last.includes('like') || last.includes('yes')) {
+        onNotice(`Voice command heard: "Send a letter" to ${active.displayName}`, 'info');
+        handleAction(active, 'like', mode);
+      } else if (last.includes('skip') || last.includes('next') || last.includes('pass')) {
+        onNotice(`Voice command heard: "Skip" ${active.displayName}`, 'info');
+        handleAction(active, 'pass', mode);
+      }
+    };
+    rec.onend = () => setVoiceCmdActive(false);
+    recognitionRef.current = rec;
+    rec.start();
+    setVoiceCmdActive(true);
+    onNotice('Listening for "Send a letter" or "Skip".', 'info');
+  };
+
+  const handleCheckVoiceCompatibility = async (profile: DiscoveryRecommendation) => {
+    if (loadingInsightId === profile.id) return;
+    setLoadingInsightId(profile.id);
+    try {
+      const insight = await api.getVoiceCompatibility({
+        targetUserId: profile.id,
+        partnerName: profile.displayName,
+        partnerTranscripts: profile.voiceRecordings.map((r) => r.transcript).filter(Boolean),
+        partnerTags: profile.communicationTags,
+        sharedInterests: profile.compatibility.sharedInterests,
+      });
+      setVoiceInsights((prev) => ({ ...prev, [profile.id]: insight }));
+      onNotice(`Voice compatibility computed with Sarvam 105B (${insight.score}%).`, 'success');
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Voice compatibility requires SARVAM_API_KEY on the server.', 'error');
+    } finally {
+      setLoadingInsightId(null);
+    }
+  };
+
   const currentCard = items[0];
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button, input, [role="slider"], audio')) return;
@@ -260,6 +415,71 @@ export function DiscoverView({
           </button>
         </div>
       </div>
+
+      {/* Hands-Free Listening Mode Bar */}
+      {!loading && !error && items.length > 0 && (
+        <div className="paper-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${handsFree ? 'bg-[#A96B63] text-[#FCF4EC]' : 'bg-[var(--bg-well)] text-[#684637]'}`}>
+              <Headphones className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-[var(--text-primary)]">
+                Hands-Free Listening Mode
+              </p>
+              <p className="truncate text-[11px] text-[var(--text-secondary)]">
+                {handsFree
+                  ? handsFreeStatus || 'Auto-announcing voices with Sarvam Bulbul TTS…'
+                  : 'Auto-play each voice intro with Bulbul TTS announcements & voice commands.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {handsFree && items[0] && (
+              <>
+                <button
+                  type="button"
+                  onClick={toggleVoiceCommands}
+                  className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] font-medium cursor-pointer ${
+                    voiceCmdActive
+                      ? 'border-[#A96B63] bg-[#A96B63]/14 text-[#A96B63]'
+                      : 'border-[var(--border-strong)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <Mic className="h-3 w-3" />
+                  <span>{voiceCmdActive ? 'Listening…' : 'Say command'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAction(items[0], 'pass', mode)}
+                  className="rounded-full border border-[var(--border-strong)] px-3 py-1.5 text-[11px] font-medium cursor-pointer"
+                >
+                  Skip
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAction(items[0], 'like', mode)}
+                  className="rounded-full bg-[#A96B63] px-3.5 py-1.5 text-[11px] font-medium text-[#FCF4EC] cursor-pointer"
+                >
+                  Send a Letter
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => setHandsFree((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium cursor-pointer ${
+                handsFree
+                  ? 'bg-[#4E372D] text-[#FBF1E6]'
+                  : 'border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-well)]'
+              }`}
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+              <span>{handsFree ? 'Stop' : 'Start listening'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {loading && (
         <div className="paper-card rounded-[2rem] p-12 text-center text-sm text-[var(--text-secondary)]">
@@ -376,24 +596,76 @@ export function DiscoverView({
                   )}
                 </div>
 
-                <p className="text-sm leading-relaxed text-[var(--text-primary)]">{profile.bio}</p>
-
                 {introRec && (
-                  <div className="space-y-1.5">
-                    <p className="text-xs text-[var(--text-muted)]">
-                      {introRec.promptText}
-                      {introRec.isDemoSample && ' · Demo audio sample'}
-                    </p>
+                  <div className="stationery-inset space-y-3 rounded-2xl p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-[var(--text-primary)]">
+                        {introRec.promptText}
+                        {introRec.detectedLanguage && (
+                          <span className="ml-2 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                            {introRec.detectedLanguage}
+                          </span>
+                        )}
+                      </p>
+                      <VoiceSafetyBadge safety={introRec.safety} />
+                    </div>
                     <AudioPlayer
                       src={introRec.audioUrl}
                       sampleSpeechText={introRec.sampleSpeechText || introRec.transcript}
                       peaks={introRec.measured?.waveformPeaks}
                       durationSec={introRec.measured?.durationSec}
+                      autoPlayTrigger={handsFree && items[0]?.id === profile.id ? autoPlaySeq : 0}
+                      onProgress={(t, d) =>
+                        setAudioProgress((prev) => ({
+                          ...prev,
+                          [profile.id]: d > 0 ? Math.min(1, t / d) : 0,
+                        }))
+                      }
                       onPlayEvent={() => api.trackAudioEvent(profile.id, 'letters', 'audio_play')}
-                      onCompleteEvent={() => api.trackAudioEvent(profile.id, 'letters', 'completed_listen')}
+                      onCompleteEvent={() => {
+                        api.trackAudioEvent(profile.id, 'letters', 'completed_listen');
+                      }}
                     />
+                    {introRec.transcript && (
+                      <SyncedCaption
+                        transcript={introRec.transcript}
+                        progress={audioProgress[profile.id] || 0}
+                      />
+                    )}
+                    <VoiceVibeBars scores={introRec.vibeScores} />
                   </div>
                 )}
+
+                {/* Sarvam 105B Voice Compatibility Insight */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#8B8E76]/30 bg-[#8B8E76]/10 px-4 py-2.5 text-xs">
+                  {voiceInsights[profile.id] ? (
+                    <div className="space-y-1">
+                      <p className="font-medium text-[var(--text-primary)]">
+                        Voice Compatibility: {voiceInsights[profile.id].score}% · Pacing {voiceInsights[profile.id].pacingMatch} · Energy {voiceInsights[profile.id].energyMatch}
+                      </p>
+                      <p className="text-[var(--text-secondary)]">
+                        “{voiceInsights[profile.id].reason}”
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <span className="text-[var(--text-secondary)]">
+                        Compare spoken pacing, warmth &amp; topics via Sarvam 105B.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={loadingInsightId === profile.id}
+                        onClick={() => handleCheckVoiceCompatibility(profile)}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#684637] px-3.5 py-1.5 text-[11px] font-medium text-[#FBF1E6] disabled:opacity-50 cursor-pointer"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>{loadingInsightId === profile.id ? 'Checking…' : 'Voice Compatibility'}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{profile.bio}</p>
 
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
                   <span>{profile.interests.join(' · ')}</span>
@@ -539,6 +811,13 @@ export function DiscoverView({
                       peaks={currentCard.voiceRecordings[0].measured?.waveformPeaks}
                       durationSec={currentCard.voiceRecordings[0].measured?.durationSec}
                       compact
+                      autoPlayTrigger={handsFree ? autoPlaySeq : 0}
+                      onProgress={(t, d) =>
+                        setAudioProgress((prev) => ({
+                          ...prev,
+                          [currentCard.id]: d > 0 ? Math.min(1, t / d) : 0,
+                        }))
+                      }
                       onPlayEvent={() => api.trackAudioEvent(currentCard.id, 'gallery', 'audio_play')}
                       onCompleteEvent={() => api.trackAudioEvent(currentCard.id, 'gallery', 'completed_listen')}
                     />
@@ -546,8 +825,8 @@ export function DiscoverView({
                 )}
               </div>
 
-              {/* Card Body — exact Phone 4 typographic hierarchy */}
-              <div className="space-y-3.5 px-6 pt-4 pb-6 text-center">
+              {/* Card Body — Voice-First hierarchy */}
+              <div className="space-y-3 px-6 pt-4 pb-6 text-center">
                 <div>
                   <h2 className="font-serif text-2xl font-medium">
                     {currentCard.displayName}{' '}
@@ -558,9 +837,29 @@ export function DiscoverView({
                     {currentCard.locationCity ? ` · ${currentCard.locationCity}` : ''}
                     {` · ${currentCard.languages.join(', ')}`}
                   </p>
+                  {currentCard.voiceRecordings[0]?.safety && (
+                    <div className="mt-1.5 flex justify-center">
+                      <VoiceSafetyBadge safety={currentCard.voiceRecordings[0].safety} />
+                    </div>
+                  )}
                 </div>
 
-                <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-secondary)]">
+                {currentCard.voiceRecordings[0]?.transcript && (
+                  <div className="stationery-inset rounded-2xl px-3.5 py-2.5 text-left">
+                    <SyncedCaption
+                      transcript={currentCard.voiceRecordings[0].transcript}
+                      progress={audioProgress[currentCard.id] || 0}
+                    />
+                  </div>
+                )}
+
+                {currentCard.voiceRecordings[0]?.vibeScores && (
+                  <div className="px-1 text-left">
+                    <VoiceVibeBars scores={currentCard.voiceRecordings[0].vibeScores} />
+                  </div>
+                )}
+
+                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
                   {currentCard.bio}
                 </p>
 

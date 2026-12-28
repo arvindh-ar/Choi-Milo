@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Check, Headphones, Mic, Pause, Play, Plus, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { AlertCircle, Check, Headphones, Mic, Pause, Play, Plus, Sparkles, Square, Trash2, Wand2, X } from 'lucide-react';
 import type { ProfileQuestion, VoiceMeasuredFeatures, VoiceRecording, VoiceTag } from '../../shared/types.ts';
-import { RECORDING_PROMPTS } from '../../shared/types.ts';
+import { RECORDING_PROMPTS, SPOKEN_ONBOARDING_PROMPTS } from '../../shared/types.ts';
 import { api, ApiError, type SelfUser } from '../lib/api.ts';
 import {
   isFirestoreActive,
@@ -11,6 +11,7 @@ import {
 } from '../lib/firestoreService.ts';
 import { blobToDataUrl, formatDuration, measureAudioBlob } from '../lib/audio.ts';
 import { AudioPlayer } from './AudioPlayer.tsx';
+import { VoiceSafetyBadge, VoiceVibeBars } from './VoiceMeta.tsx';
 import { BotanicalCorner } from './Illustrations.tsx';
 
 interface VoiceStudioViewProps {
@@ -19,6 +20,7 @@ interface VoiceStudioViewProps {
   questions: ProfileQuestion[];
   sarvamConfigured: boolean;
   onRecordingsChange: (recs: VoiceRecording[]) => void;
+  onUserChange?: (u: SelfUser) => void;
   onNotice: (message: string, tone?: 'info' | 'error' | 'success') => void;
 }
 
@@ -31,6 +33,7 @@ export function VoiceStudioView({
   questions,
   sarvamConfigured,
   onRecordingsChange,
+  onUserChange,
   onNotice,
 }: VoiceStudioViewProps) {
   const [kind, setKind] = useState<'intro' | 'question-answer'>('intro');
@@ -52,6 +55,24 @@ export function VoiceStudioView({
   const [micError, setMicError] = useState<string | null>(null);
   const [newTagText, setNewTagText] = useState<Record<string, string>>({});
   const [transcriptHints, setTranscriptHints] = useState<Record<string, string>>({});
+
+  // Spoken Onboarding (3 short voice prompts -> Sarvam STT + 105B drafted profile)
+  const [spokenAnswers, setSpokenAnswers] = useState<Record<string, string>>({});
+  const [spokenRecPromptId, setSpokenRecPromptId] = useState<string | null>(null);
+  const [spokenTranscribingId, setSpokenTranscribingId] = useState<string | null>(null);
+  const [draftingProfile, setDraftingProfile] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [profileDraft, setProfileDraft] = useState<{
+    bio: string;
+    interests: string[];
+    communicationTags: string[];
+    sampleQuestion: string;
+    sampleAnswer: string;
+    model: string;
+  } | null>(null);
+  const spokenRecorderRef = useRef<MediaRecorder | null>(null);
+  const spokenStreamRef = useRef<MediaStream | null>(null);
+  const spokenChunksRef = useRef<Blob[]>([]);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -275,6 +296,130 @@ export function VoiceStudioView({
       onNotice('Recording deleted.', 'info');
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not delete recording.', 'error');
+    }
+  };
+
+  const handleToggleSpokenPromptRecord = async (promptId: string) => {
+    if (spokenRecPromptId === promptId) {
+      spokenRecorderRef.current?.stop();
+      return;
+    }
+    if (spokenRecPromptId) {
+      onNotice('Finish the active prompt recording first.', 'info');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      spokenStreamRef.current = stream;
+      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      spokenChunksRef.current = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) spokenChunksRef.current.push(ev.data);
+      };
+      rec.onstop = async () => {
+        const finalType = rec.mimeType || 'audio/webm';
+        const blob = new Blob(spokenChunksRef.current, { type: finalType });
+        spokenStreamRef.current?.getTracks().forEach((t) => t.stop());
+        spokenStreamRef.current = null;
+        spokenRecorderRef.current = null;
+        setSpokenRecPromptId(null);
+        if (blob.size === 0) return;
+
+        setSpokenTranscribingId(promptId);
+        try {
+          const dataUrl = await blobToDataUrl(blob);
+          const measured = await measureAudioBlob(blob, 10);
+          const res = await api.sendVoiceLetter({ dataUrl, measured });
+          if (res.transcript) {
+            setSpokenAnswers((prev) => ({ ...prev, [promptId]: res.transcript }));
+          }
+          onRecordingsChange([res.recording, ...recordings]);
+          onNotice('Voice prompt transcribed with Sarvam Saaras v3.', 'success');
+        } catch (err) {
+          onNotice(
+            err instanceof Error
+              ? err.message
+              : 'Sarvam STT unavailable. You can still type your spoken summary below.',
+            'error'
+          );
+        } finally {
+          setSpokenTranscribingId(null);
+        }
+      };
+      spokenRecorderRef.current = rec;
+      rec.start(200);
+      setSpokenRecPromptId(promptId);
+    } catch {
+      onNotice('Microphone permission is required for spoken onboarding.', 'error');
+    }
+  };
+
+  const handleDraftProfileFromVoice = async () => {
+    const entries = SPOKEN_ONBOARDING_PROMPTS.map((p) => ({
+      prompt: p.title,
+      text: (spokenAnswers[p.id] || '').trim(),
+    })).filter((e) => e.text.length > 0);
+    if (entries.length === 0) {
+      onNotice('Record or enter at least one spoken prompt answer first.', 'error');
+      return;
+    }
+    setDraftingProfile(true);
+    try {
+      const draft = await api.draftProfileFromVoice({
+        transcripts: entries,
+        languages: user.languages,
+      });
+      setProfileDraft(draft);
+      onNotice('Profile drafted straight from your spoken answers with Sarvam 105B.', 'success');
+    } catch (err) {
+      onNotice(
+        err instanceof Error ? err.message : 'Sarvam 105B profile drafting unavailable.',
+        'error'
+      );
+    } finally {
+      setDraftingProfile(false);
+    }
+  };
+
+  const handleSaveDraftToProfile = async () => {
+    if (!profileDraft) return;
+    setSavingDraft(true);
+    try {
+      const mergedInterests = Array.from(new Set([...profileDraft.interests, ...user.interests])).slice(0, 10);
+      const mergedPrefs = Array.from(
+        new Set([...profileDraft.communicationTags, ...user.preferences.communicationPreferences])
+      ).slice(0, 6);
+      const res = await api.updateProfile({
+        bio: profileDraft.bio,
+        interests: mergedInterests,
+        preferences: {
+          ...user.preferences,
+          communicationPreferences: mergedPrefs,
+        },
+      });
+      if (profileDraft.sampleQuestion && profileDraft.sampleAnswer) {
+        await api
+          .saveAnswer({
+            questionText: profileDraft.sampleQuestion,
+            writtenAnswer: profileDraft.sampleAnswer,
+            visibleInDiscovery: true,
+          })
+          .catch(() => undefined);
+      }
+      onUserChange?.(res.user);
+      if (isFirestoreActive(res.user)) {
+        syncPublicProfile(res.user, recordings).catch(() => undefined);
+      }
+      onNotice('Voice-drafted bio, interests, style badges, and Q&A saved to your profile.', 'success');
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Could not save drafted profile.', 'error');
+    } finally {
+      setSavingDraft(false);
     }
   };
 
@@ -517,6 +662,125 @@ export function VoiceStudioView({
         </div>
       )}
 
+      {/* Spoken Onboarding: 3 Voice Prompts -> Sarvam STT + 105B Voice-Drafted Profile */}
+      <section className="paper-card rounded-[2rem] p-5 sm:p-7 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 font-serif text-2xl font-medium">
+              <Wand2 className="h-5 w-5 text-[#A96B63]" />
+              <span>Spoken Onboarding — Draft Your Profile by Voice</span>
+            </h2>
+            <p className="mt-1 text-xs sm:text-sm text-[var(--text-secondary)]">
+              Answer up to 3 quick voice prompts instead of typing a bio. Sarvam Saaras v3 transcribes your answers and Sarvam 105B drafts your bio, interests, communication badges, and a discovery Q&amp;A.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={draftingProfile}
+            onClick={handleDraftProfileFromVoice}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#684637] px-5 py-2.5 text-xs font-medium text-[#FBF1E6] hover:bg-[#5A3B2E] disabled:opacity-50 cursor-pointer"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>{draftingProfile ? 'Drafting with Sarvam…' : 'Draft profile from voice'}</span>
+          </button>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-3">
+          {SPOKEN_ONBOARDING_PROMPTS.map((p, idx) => {
+            const isRec = spokenRecPromptId === p.id;
+            const isTrans = spokenTranscribingId === p.id;
+            return (
+              <div key={p.id} className="stationery-inset rounded-2xl p-4 flex flex-col gap-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-mono text-[10px] text-[var(--text-muted)]">Prompt {idx + 1}/3</span>
+                  <button
+                    type="button"
+                    disabled={isTrans}
+                    onClick={() => handleToggleSpokenPromptRecord(p.id)}
+                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium cursor-pointer ${
+                      isRec
+                        ? 'bg-[#A96B63] text-[#FCF4EC]'
+                        : 'border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {isRec ? <Square className="h-2.5 w-2.5 fill-current" /> : <Mic className="h-3 w-3 text-[#A96B63]" />}
+                    <span>{isTrans ? 'Transcribing…' : isRec ? 'Stop' : 'Speak'}</span>
+                  </button>
+                </div>
+                <p className="font-serif text-sm font-medium text-[var(--text-primary)]">{p.title}</p>
+                <textarea
+                  rows={3}
+                  value={spokenAnswers[p.id] || ''}
+                  onChange={(e) => setSpokenAnswers((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                  placeholder={p.hint}
+                  className="w-full flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs leading-relaxed"
+                />
+              </div>
+            );
+          })}
+        </div>
+
+        {profileDraft && (
+          <div className="rounded-3xl border border-[#8B8E76]/45 bg-[#8B8E76]/10 p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="flex items-center gap-1.5 text-xs font-medium text-[#5A5F47] dark:text-[#D5D9C3]">
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Editable draft from {profileDraft.model}</span>
+              </p>
+              <button
+                type="button"
+                disabled={savingDraft}
+                onClick={handleSaveDraftToProfile}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#6C7058] px-4 py-1.5 text-xs font-medium text-[#FCF4EC] disabled:opacity-50 cursor-pointer"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>{savingDraft ? 'Saving…' : 'Save Draft to Profile'}</span>
+              </button>
+            </div>
+            <label className="block space-y-1">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">Drafted bio</span>
+              <textarea
+                rows={2}
+                value={profileDraft.bio}
+                onChange={(e) => setProfileDraft((d) => (d ? { ...d, bio: e.target.value } : d))}
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm"
+              />
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2 text-xs">
+              <div>
+                <p className="mb-1.5 text-[11px] font-medium text-[var(--text-secondary)]">Suggested interests</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {profileDraft.interests.map((item) => (
+                    <span key={item} className="rounded-full bg-[var(--bg-surface)] px-2.5 py-1 text-[11px]">
+                      {item}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="mb-1.5 text-[11px] font-medium text-[var(--text-secondary)]">Communication style badges</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {profileDraft.communicationTags.map((item) => (
+                    <span
+                      key={item}
+                      className="rounded-full border border-[#8B8E76]/45 bg-[#8B8E76]/15 px-2.5 py-1 text-[11px] text-[#5A5F47] dark:text-[#D5D9C3]"
+                    >
+                      {item}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+            {profileDraft.sampleAnswer && (
+              <div className="rounded-2xl bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs">
+                <p className="text-[11px] text-[var(--text-muted)]">Sample discovery Q&amp;A: {profileDraft.sampleQuestion}</p>
+                <p className="mt-0.5 font-serif italic text-[var(--text-primary)]">“{profileDraft.sampleAnswer}”</p>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
       {/* Saved Recordings */}
       <section className="space-y-4">
         <div className="flex items-baseline justify-between">
@@ -563,12 +827,23 @@ export function VoiceStudioView({
                   </div>
                 </div>
 
+                <div className="flex flex-wrap items-center gap-2">
+                  <VoiceSafetyBadge safety={rec.safety} />
+                  {rec.detectedLanguage && (
+                    <span className="rounded-full bg-[var(--bg-well)] px-2.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                      {rec.detectedLanguage}
+                    </span>
+                  )}
+                </div>
+
                 <AudioPlayer
                   src={rec.audioUrl}
                   sampleSpeechText={rec.sampleSpeechText || rec.transcript}
                   peaks={rec.measured?.waveformPeaks}
                   durationSec={rec.measured?.durationSec}
                 />
+
+                {rec.vibeScores && <VoiceVibeBars scores={rec.vibeScores} />}
 
                 {rec.accompanyingText && (
                   <p className="text-sm italic text-[var(--text-secondary)]">“{rec.accompanyingText}”</p>

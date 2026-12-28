@@ -10,6 +10,9 @@ interface AudioPlayerProps {
   compact?: boolean;
   tone?: 'ivory' | 'sage';
   label?: string;
+  playbackRate?: number;
+  autoPlayTrigger?: number;
+  onProgress?: (currentTime: number, totalDuration: number) => void;
   onPlayEvent?: () => void;
   onCompleteEvent?: () => void;
 }
@@ -28,6 +31,9 @@ export function AudioPlayer({
   compact = false,
   tone = 'ivory',
   label,
+  playbackRate = 1,
+  autoPlayTrigger,
+  onProgress,
   onPlayEvent,
   onCompleteEvent,
 }: AudioPlayerProps) {
@@ -63,6 +69,35 @@ export function AudioPlayer({
     return () => stopTts();
   }, [src, durationSec]);
 
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate]);
+
+  useEffect(() => {
+    if (!autoPlayTrigger) return;
+    const el = audioRef.current;
+    if (!el || loadError || !src) {
+      playTtsFallback();
+      return;
+    }
+    el.currentTime = 0;
+    el.playbackRate = playbackRate;
+    el.play()
+      .then(() => {
+        setIsPlaying(true);
+        if (!firedPlayRef.current) {
+          firedPlayRef.current = true;
+          onPlayEvent?.();
+        }
+      })
+      .catch(() => {
+        playTtsFallback();
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoPlayTrigger]);
+
   const progress = totalDuration > 0 ? Math.min(1, currentTime / totalDuration) : 0;
 
   const playTtsFallback = () => {
@@ -97,11 +132,14 @@ export function AudioPlayer({
     window.speechSynthesis.speak(utterance);
     ttsTimerRef.current = window.setInterval(() => {
       const elapsed = (Date.now() - startTime) / 1000;
-      setCurrentTime(Math.min(fallbackDuration, elapsed));
+      const clamped = Math.min(fallbackDuration, elapsed);
+      setCurrentTime(clamped);
+      onProgress?.(clamped, fallbackDuration);
       if (elapsed >= fallbackDuration) {
         stopTts();
         setIsPlaying(false);
         setCurrentTime(0);
+        onProgress?.(0, fallbackDuration);
         if (!firedCompleteRef.current) {
           firedCompleteRef.current = true;
           onCompleteEvent?.();
@@ -175,10 +213,16 @@ export function AudioPlayer({
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setTotalDuration(d);
         }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onTimeUpdate={(e) => {
+          const t = e.currentTarget.currentTime;
+          setCurrentTime(t);
+          const d = e.currentTarget.duration || totalDuration;
+          onProgress?.(t, Number.isFinite(d) ? d : 0);
+        }}
         onEnded={() => {
           setIsPlaying(false);
           setCurrentTime(0);
+          onProgress?.(0, totalDuration);
           if (!firedCompleteRef.current) {
             firedCompleteRef.current = true;
             onCompleteEvent?.();

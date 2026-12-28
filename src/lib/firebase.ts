@@ -220,10 +220,20 @@ export function formatFirebaseAuthError(error: unknown): string {
     case 'auth/popup-blocked':
       return 'Your browser blocked the Google sign-in popup. Please allow popups and try again.';
     case 'auth/operation-not-allowed':
-      return 'This sign-in method is not enabled in Firebase Console yet. Enable Email/Password and Phone Authentication under Authentication → Sign-in method.';
+      return 'This sign-in method is not enabled in Firebase Console yet. Enable Google Sign-In under Authentication → Sign-in method, or use Email & Password / Gmail OTP.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not yet authorized for Google Sign-In in Firebase Console (Authentication → Settings → Authorized domains). Use Email & Password, Gmail OTP, or Demo Mode.';
+    case 'auth/cancelled-popup-request':
+      return 'Another sign-in popup was already open. Please try again once.';
+    case 'auth/network-request-failed':
+      return 'Network request failed while contacting Google/Firebase. Check your connection or ad-blocker and try again.';
+    case 'auth/internal-error':
+      return 'Google Sign-In hit an internal Firebase configuration error. Verify Authorized Domains and Google provider setup in Firebase Console, or sign in with Email & Password / Gmail OTP.';
+    case 'auth/invalid-api-key':
+      return 'Firebase API key configuration is invalid. Please check your environment variables.';
     case 'auth/credential-already-in-use':
     case 'auth/account-exists-with-different-credential':
-      return 'This phone number or email is already linked to another sign-in method. Please sign in with that method first.';
+      return 'This email is already linked to another sign-in method. Please sign in with that method first.';
     case 'auth/captcha-check-failed':
       return 'Security verification failed. Make sure this domain is listed under Authorized domains in Firebase Console.';
     case 'auth/expired-action-code':
@@ -231,10 +241,18 @@ export function formatFirebaseAuthError(error: unknown): string {
       return 'This password reset link has expired or was already used. Please request a new reset email.';
     case 'auth/requires-recent-login':
       return 'For your security, please sign in again before updating this credential.';
-    default:
-      return error instanceof Error
+    default: {
+      const cleaned = error instanceof Error
         ? error.message.replace(/^Firebase:\s*/i, '').replace(/\(auth\/[^)]+\)\.?/g, '').trim()
-        : 'Authentication failed. Please try again.';
+        : '';
+      if (cleaned && cleaned.toLowerCase() !== 'error') {
+        return cleaned;
+      }
+      if (code) {
+        return `Sign-in failed (${code}). Check Firebase Console → Authentication → Authorized domains, or use Email & Password / Demo Mode.`;
+      }
+      return 'Authentication failed. Please try again.';
+    }
   }
 }
 

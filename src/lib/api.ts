@@ -14,10 +14,13 @@ import type {
   Report,
   ReportCategory,
   ReportStatus,
+  SarvamDiagnostics,
   SwipeActionType,
   UserPreferences,
+  VoiceCompatibilityInsight,
   VoiceMeasuredFeatures,
   VoiceRecording,
+  VoiceSafetyInfo,
   VoiceTag,
 } from '../../shared/types.ts';
 
@@ -73,6 +76,7 @@ export interface BootstrapPayload {
   myRecordings: VoiceRecording[];
   myAnswers: ProfileAnswer[];
   sarvamConfigured: boolean;
+  sarvamDiagnostics?: SarvamDiagnostics;
 }
 
 export interface UserReportItem extends Omit<Report, 'evidenceAttachmentPath'> {
@@ -99,11 +103,22 @@ export class ApiError extends Error {
   }
 }
 
+// Held strictly in JS memory (never localStorage or sessionStorage) so Demo Mode & API auth
+// stay authenticated reliably even when iframes or browsers drop partitioned cookies.
+let memorySessionToken: string | null = null;
+
+export function setMemorySessionToken(token: string | null): void {
+  memorySessionToken = token && token.trim() ? token.trim() : null;
+}
+
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'X-Requested-With': 'ChoiMilo',
     ...(options.headers as Record<string, string> | undefined),
   };
+  if (memorySessionToken && !headers['Authorization']) {
+    headers['Authorization'] = `Bearer ${memorySessionToken}`;
+  }
   if (options.body && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
@@ -135,29 +150,62 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 export const api = {
   bootstrap: () => request<BootstrapPayload>('/api/bootstrap'),
 
-  loginDemo: (userId: string) =>
-    request<{ user: SelfUser; isDemoMode: boolean }>('/api/auth/demo', {
+  loginDemo: async (userId: string) => {
+    const res = await request<{ user: SelfUser; isDemoMode: boolean; sessionToken?: string }>('/api/auth/demo', {
       method: 'POST',
       body: JSON.stringify({ userId }),
+    });
+    if (res.sessionToken) setMemorySessionToken(res.sessionToken);
+    return res;
+  },
+
+  sendEmailOtp: (email: string) =>
+    request<{ sent: boolean; email: string; expiresInSec: number }>('/api/auth/email-otp/send', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
     }),
 
-  signup: (payload: Record<string, unknown>) =>
-    request<{ user: SelfUser }>('/api/auth/signup', {
+  verifyEmailOtp: async (payload: Record<string, unknown>) => {
+    const res = await request<{ user: SelfUser; isNewUser: boolean; sessionToken?: string }>(
+      '/api/auth/email-otp/verify',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    if (res.sessionToken) setMemorySessionToken(res.sessionToken);
+    return res;
+  },
+
+  signup: async (payload: Record<string, unknown>) => {
+    const res = await request<{ user: SelfUser; sessionToken?: string }>('/api/auth/signup', {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
+    });
+    if (res.sessionToken) setMemorySessionToken(res.sessionToken);
+    return res;
+  },
 
-  login: (email: string, password: string) =>
-    request<{ user: SelfUser }>('/api/auth/login', {
+  login: async (email: string, password: string) => {
+    const res = await request<{ user: SelfUser; sessionToken?: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
-    }),
+    });
+    if (res.sessionToken) setMemorySessionToken(res.sessionToken);
+    return res;
+  },
 
-  loginFirebase: (payload: Record<string, unknown>) =>
-    request<{ user: SelfUser; isNewUser: boolean }>('/api/auth/firebase', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  loginFirebase: async (payload: Record<string, unknown>) => {
+    const res = await request<{ user: SelfUser; isNewUser: boolean; sessionToken?: string }>(
+      '/api/auth/firebase',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    if (res.sessionToken) setMemorySessionToken(res.sessionToken);
+    return res;
+  },
 
   syncFirebaseVerification: (idToken: string) =>
     request<{ user: SelfUser }>('/api/me/verify-firebase', {
@@ -165,7 +213,11 @@ export const api = {
       body: JSON.stringify({ idToken }),
     }),
 
-  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  logout: async () => {
+    const res = await request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+    setMemorySessionToken(null);
+    return res;
+  },
 
   updateProfile: (patch: Record<string, unknown>) =>
     request<{ user: SelfUser }>('/api/me', {
@@ -357,10 +409,81 @@ export const api = {
       }
     ),
 
-  synthesizeSpeech: (text: string, targetLanguage?: string) =>
-    request<{ audioDataUrl: string; model: string }>('/api/sarvam/tts', {
+  synthesizeSpeech: (
+    text: string,
+    targetLanguage?: string,
+    options?: { speaker?: string; pace?: number }
+  ) =>
+    request<{ audioDataUrl: string; model: string; speaker?: string }>('/api/sarvam/tts', {
       method: 'POST',
-      body: JSON.stringify({ text, targetLanguage }),
+      body: JSON.stringify({
+        text,
+        targetLanguage,
+        speaker: options?.speaker,
+        pace: options?.pace,
+      }),
+    }),
+
+  getSarvamDiagnostics: () => request<SarvamDiagnostics>('/api/sarvam/diagnostics'),
+
+  getVoiceCompatibility: (payload: {
+    targetUserId?: string;
+    partnerName?: string;
+    partnerTranscripts?: string[];
+    partnerTags?: string[];
+    sharedInterests?: string[];
+  }) =>
+    request<VoiceCompatibilityInsight>('/api/sarvam/voice-compatibility', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getChemistryPrompt: (payload: {
+    partnerName: string;
+    partnerTranscript: string;
+    roundNumber: number;
+    previousPrompts?: string[];
+  }) =>
+    request<{ prompt: string; tip: string; model: string }>('/api/sarvam/chemistry-prompt', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  draftProfileFromVoice: (payload: {
+    transcripts: Array<{ prompt: string; text: string }>;
+    languages?: string[];
+  }) =>
+    request<{
+      bio: string;
+      interests: string[];
+      communicationTags: string[];
+      sampleQuestion: string;
+      sampleAnswer: string;
+      model: string;
+    }>('/api/sarvam/draft-profile', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  sendVoiceLetter: (payload: {
+    matchId?: string;
+    dataUrl: string;
+    targetLanguage?: string;
+    chemistryPrompt?: string;
+    isChemistryRound?: boolean;
+    measured?: VoiceMeasuredFeatures;
+  }) =>
+    request<{
+      recording: VoiceRecording;
+      message: Message | null;
+      transcript: string;
+      detectedLanguage: string;
+      translatedText?: string;
+      translatedLanguage?: string;
+      safety?: VoiceSafetyInfo;
+    }>('/api/voice/letters', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   suggestIcebreaker: (payload: {

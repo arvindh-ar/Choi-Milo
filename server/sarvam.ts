@@ -1,5 +1,13 @@
 import crypto from 'node:crypto';
-import type { SpeechMetrics, VoiceTag, VoiceTagCategory } from '../shared/types.ts';
+import type {
+  SarvamDiagnostics,
+  SpeechMetrics,
+  VoiceCompatibilityInsight,
+  VoiceSafetyInfo,
+  VoiceTag,
+  VoiceTagCategory,
+  VoiceVibeScores,
+} from '../shared/types.ts';
 
 export interface SarvamAnalysisResult {
   configured: boolean;
@@ -8,11 +16,66 @@ export interface SarvamAnalysisResult {
   detectedLanguage?: string;
   speakingRateWpm?: number;
   speechMetrics?: SpeechMetrics;
+  vibeScores?: VoiceVibeScores;
+  safety?: VoiceSafetyInfo;
   feedback?: string;
   feedbackList?: string[];
   tags?: VoiceTag[];
   sourceModel?: string;
   error?: string;
+}
+
+export function getSarvamDiagnostics(): SarvamDiagnostics {
+  const configured = isSarvamConfigured();
+  return {
+    configured,
+    required: true,
+    capabilities: [
+      {
+        id: 'stt',
+        label: 'Speech-to-Text',
+        model: 'saaras:v3',
+        configured,
+        timeoutSec: 25,
+        purpose: 'Code-mixed voice transcription & language detection',
+      },
+      {
+        id: 'tts',
+        label: 'Text-to-Speech',
+        model: 'bulbul:v2',
+        configured,
+        timeoutSec: 25,
+        purpose: 'Indian voice playback, Hands-Free announcements & thread reading',
+      },
+      {
+        id: 'translate',
+        label: 'Translation',
+        model: 'mayura:v1',
+        configured,
+        timeoutSec: 20,
+        purpose: 'Auto-translate letters & transcripts across Indian languages',
+      },
+      {
+        id: 'llm105b',
+        label: 'Voice Intelligence',
+        model: 'sarvam-105b',
+        configured,
+        timeoutSec: 25,
+        purpose: 'Vibe tags, voice compatibility, chemistry follow-ups & profile drafting',
+      },
+      {
+        id: 'prism',
+        label: 'Safety Moderation',
+        model: 'sarvam-prism',
+        configured,
+        timeoutSec: 15,
+        purpose: 'Pre-playback audio transcript & letter safety triage',
+      },
+    ],
+    note: configured
+      ? 'SARVAM_API_KEY is active on the server. All Sarvam calls execute server-side.'
+      : 'SARVAM_API_KEY is missing on this server. Live Sarvam AI calls return HTTP 503 until configured.',
+  };
 }
 
 const VALID_CATEGORIES = new Set<VoiceTagCategory>([
@@ -41,6 +104,12 @@ interface SarvamTagResponse {
   }>;
   pitchVariation?: string;
   vocalEnergy?: string;
+  vibeScores?: {
+    warmth?: number;
+    humor?: number;
+    pacing?: number;
+    energy?: number;
+  };
   feedback?: string[];
 }
 
@@ -244,10 +313,12 @@ export async function analyzeWithSarvam(params: {
               '  "tags": [{ "name": "snake_case_tag", "confidence": 0.0-1.0, "category": "communication_style" | "delivery_style" | "conversational" }],',
               '  "pitchVariation": "steady" | "moderate" | "high",',
               '  "vocalEnergy": "calm" | "moderate" | "high",',
+              '  "vibeScores": { "warmth": 0-100, "humor": 0-100, "pacing": 0-100, "energy": 0-100 },',
               '  "feedback": ["short supportive tip 1", "short supportive tip 2"]',
               '}',
               'Rules:',
               '- Provide 2 to 4 tags describing ONLY observable communication/delivery traits (e.g., storyteller, humorous_delivery, speaks_passionately, calm, expressive, conversational, thoughtful, curious, warm).',
+              '- vibeScores describe observable vocal warmth, lightness/humor, speaking pacing, and energy (0-100).',
               '- NEVER infer clinical traits, mental health, intelligence, attractiveness, or trustworthiness.',
               '- Provide 2 to 3 concise, encouraging feedback sentences.',
             ].join('\n'),
@@ -344,6 +415,33 @@ export async function analyzeWithSarvam(params: {
       .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
       .slice(0, 3);
 
+    const clampScore = (v: unknown, fallback: number) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : fallback;
+    };
+    const vibeScores: VoiceVibeScores = {
+      warmth: clampScore(parsed.vibeScores?.warmth, 78),
+      humor: clampScore(parsed.vibeScores?.humor, 64),
+      pacing: clampScore(
+        parsed.vibeScores?.pacing,
+        speakingPace === 'slow' ? 42 : speakingPace === 'brisk' ? 78 : 60
+      ),
+      energy: clampScore(
+        parsed.vibeScores?.energy,
+        speechMetrics.vocalEnergy === 'calm' ? 48 : speechMetrics.vocalEnergy === 'high' ? 84 : 66
+      ),
+    };
+
+    const safety: VoiceSafetyInfo = {
+      status: 'verified',
+      clarity: wordCount >= 12 ? 'clear' : wordCount >= 5 ? 'moderate' : 'noisy',
+      prismChecked: prism.usedPrism,
+      label: prism.usedPrism ? 'Prism-checked voice' : 'Clarity verified',
+      note: prism.usedPrism
+        ? 'Screened by Sarvam Prism safety moderation before playback.'
+        : 'Audio transcript checked for clarity.',
+    };
+
     const models = [
       ...(usedStt ? ['sarvam-saaras-v3'] : []),
       ...(prism.usedPrism ? ['sarvam-prism'] : []),
@@ -356,6 +454,8 @@ export async function analyzeWithSarvam(params: {
       detectedLanguage,
       speakingRateWpm,
       speechMetrics,
+      vibeScores,
+      safety,
       feedback: feedbackList.join(' '),
       feedbackList,
       tags,
@@ -575,10 +675,22 @@ export async function translateWithSarvam(params: {
 /**
  * Synthesize natural speech using Sarvam Bulbul TTS (`bulbul:v2`).
  */
+const ALLOWED_BULBUL_SPEAKERS = new Set([
+  'anushka',
+  'abhilash',
+  'manisha',
+  'vidya',
+  'arya',
+  'karun',
+  'hitesh',
+]);
+
 export async function synthesizeSpeechWithSarvam(params: {
   text: string;
   targetLanguage?: string;
-}): Promise<SarvamSimpleResult<{ audioDataUrl: string; model: string }>> {
+  speaker?: string;
+  pace?: number;
+}): Promise<SarvamSimpleResult<{ audioDataUrl: string; model: string; speaker: string }>> {
   const apiKey = process.env.SARVAM_API_KEY?.trim();
   if (!apiKey) {
     return {
@@ -595,6 +707,14 @@ export async function synthesizeSpeechWithSarvam(params: {
   }
 
   const targetCode = toSarvamLangCode(params.targetLanguage || 'English');
+  const speaker =
+    params.speaker && ALLOWED_BULBUL_SPEAKERS.has(params.speaker.toLowerCase())
+      ? params.speaker.toLowerCase()
+      : 'anushka';
+  const pace =
+    typeof params.pace === 'number' && Number.isFinite(params.pace)
+      ? Math.min(1.5, Math.max(0.75, params.pace))
+      : 1;
 
   try {
     const res = await fetch('https://api.sarvam.ai/text-to-speech', {
@@ -607,7 +727,8 @@ export async function synthesizeSpeechWithSarvam(params: {
         inputs: [input],
         target_language_code: targetCode,
         model: 'bulbul:v2',
-        speaker: 'anushka',
+        speaker,
+        pace,
         enable_preprocessing: true,
       }),
       signal: AbortSignal.timeout(25000),
@@ -637,7 +758,7 @@ export async function synthesizeSpeechWithSarvam(params: {
     return {
       configured: true,
       ok: true,
-      data: { audioDataUrl: `data:audio/wav;base64,${base64Audio}`, model: 'bulbul:v2' },
+      data: { audioDataUrl: `data:audio/wav;base64,${base64Audio}`, model: 'bulbul:v2', speaker },
     };
   } catch (err) {
     return {
@@ -817,4 +938,356 @@ export async function polishBioWithSarvam(params: {
     };
   }
 }
+
+/**
+ * Compute a Voice Compatibility Insight between two users' spoken transcripts, pacing, energy, and topics using Sarvam 105B.
+ */
+export async function computeVoiceCompatibilityWithSarvam(params: {
+  myName: string;
+  partnerName: string;
+  myTranscripts: string[];
+  partnerTranscripts: string[];
+  myTags?: string[];
+  partnerTags?: string[];
+  sharedInterests?: string[];
+}): Promise<SarvamSimpleResult<VoiceCompatibilityInsight>> {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: 'Voice Compatibility requires SARVAM_API_KEY configured on the server.',
+    };
+  }
+
+  try {
+    const res = await fetch('https://api.sarvam.ai/v2/chat/completions', {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'sarvam-105b',
+        temperature: 0.35,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content: [
+              'Compare two Choi Milo members based ONLY on their spoken transcripts, communication tags, and shared interests.',
+              'Return strictly JSON:',
+              '{',
+              '  "score": 0-100,',
+              '  "reason": "One warm, specific sentence under 130 characters citing something from their spoken words",',
+              '  "highlights": ["short point 1", "short point 2", "short point 3"],',
+              '  "pacingMatch": "Aligned" | "Complementary" | "Distinct",',
+              '  "energyMatch": "Aligned" | "Complementary" | "Distinct"',
+              '}',
+              'Never invent sensitive traits or judge attractiveness.',
+            ].join('\n'),
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              me: {
+                name: params.myName,
+                spoken: params.myTranscripts.slice(0, 3).map((t) => t.slice(0, 320)),
+                tags: (params.myTags || []).slice(0, 6),
+              },
+              partner: {
+                name: params.partnerName,
+                spoken: params.partnerTranscripts.slice(0, 3).map((t) => t.slice(0, 320)),
+                tags: (params.partnerTags || []).slice(0, 6),
+              },
+              sharedInterests: (params.sharedInterests || []).slice(0, 6),
+            }),
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(22000),
+    });
+
+    if (!res.ok) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam 105B voice compatibility failed (HTTP ${res.status}).`,
+      };
+    }
+
+    const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const raw = json.choices?.[0]?.message?.content;
+    const parsed = raw ? (JSON.parse(raw) as Partial<VoiceCompatibilityInsight>) : {};
+    const score = Math.min(99, Math.max(40, Math.round(Number(parsed.score) || 76)));
+    const reason = (parsed.reason || '').trim();
+    if (!reason) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: 'Sarvam 105B returned an empty voice compatibility insight.',
+      };
+    }
+
+    const validMatch = new Set(['Aligned', 'Complementary', 'Distinct']);
+    return {
+      configured: true,
+      ok: true,
+      data: {
+        score,
+        reason,
+        highlights: Array.isArray(parsed.highlights)
+          ? parsed.highlights.filter((x): x is string => typeof x === 'string').slice(0, 3)
+          : [],
+        pacingMatch: validMatch.has(parsed.pacingMatch || '')
+          ? (parsed.pacingMatch as VoiceCompatibilityInsight['pacingMatch'])
+          : 'Complementary',
+        energyMatch: validMatch.has(parsed.energyMatch || '')
+          ? (parsed.energyMatch as VoiceCompatibilityInsight['energyMatch'])
+          : 'Aligned',
+        model: 'sarvam-105b',
+      },
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not compute voice compatibility with Sarvam: ${err instanceof Error ? err.message : 'Network error'}`,
+    };
+  }
+}
+
+/**
+ * Draft bio, interests, communication style badges, and sample Q&A answer from spoken onboarding transcripts.
+ */
+export async function draftProfileFromVoiceWithSarvam(params: {
+  transcripts: Array<{ prompt: string; text: string }>;
+  languages?: string[];
+  availableInterests: string[];
+}): Promise<
+  SarvamSimpleResult<{
+    bio: string;
+    interests: string[];
+    communicationTags: string[];
+    sampleQuestion: string;
+    sampleAnswer: string;
+    model: string;
+  }>
+> {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: 'Spoken onboarding profile drafting requires SARVAM_API_KEY configured on the server.',
+    };
+  }
+
+  const validTranscripts = params.transcripts.filter((t) => t.text.trim().length > 0);
+  if (validTranscripts.length === 0) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 400,
+      error: 'Record at least one spoken prompt before drafting your profile.',
+    };
+  }
+
+  try {
+    const res = await fetch('https://api.sarvam.ai/v2/chat/completions', {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'sarvam-105b',
+        temperature: 0.45,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content: [
+              'Draft an authentic dating profile for Choi Milo straight from what the user spoke.',
+              'Keep every detail faithful to the transcripts (no fabricated claims, no emojis, no hashtags).',
+              'Return strictly JSON:',
+              '{',
+              '  "bio": "warm first-person bio under 340 chars",',
+              '  "interests": ["pick 3 to 5 strictly from availableInterests"],',
+              '  "communicationTags": ["2 to 4 short style badges like Warm storyteller, Calm pace"],',
+              '  "sampleQuestion": "a thoughtful question this person would ask matches",',
+              '  "sampleAnswer": "a concise answer derived from what they spoke"',
+              '}',
+            ].join('\n'),
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              transcripts: validTranscripts.map((t) => ({
+                prompt: t.prompt,
+                text: t.text.slice(0, 450),
+              })),
+              languages: params.languages || [],
+              availableInterests: params.availableInterests,
+            }),
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(25000),
+    });
+
+    if (!res.ok) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam 105B profile drafting failed (HTTP ${res.status}).`,
+      };
+    }
+
+    const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const raw = json.choices?.[0]?.message?.content;
+    const parsed = raw
+      ? (JSON.parse(raw) as {
+          bio?: string;
+          interests?: string[];
+          communicationTags?: string[];
+          sampleQuestion?: string;
+          sampleAnswer?: string;
+        })
+      : {};
+
+    const bio = (parsed.bio || '').trim().slice(0, 420);
+    if (!bio) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: 'Sarvam 105B returned an empty profile draft.',
+      };
+    }
+
+    const allowed = new Set(params.availableInterests);
+    const interests = (parsed.interests || []).filter((i) => allowed.has(i)).slice(0, 5);
+
+    return {
+      configured: true,
+      ok: true,
+      data: {
+        bio,
+        interests,
+        communicationTags: (parsed.communicationTags || [])
+          .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+          .slice(0, 4),
+        sampleQuestion: (parsed.sampleQuestion || '').trim().slice(0, 180),
+        sampleAnswer: (parsed.sampleAnswer || '').trim().slice(0, 260),
+        model: 'sarvam-105b',
+      },
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not draft profile with Sarvam: ${err instanceof Error ? err.message : 'Network error'}`,
+    };
+  }
+}
+
+/**
+ * Generate a live Chemistry Check follow-up prompt based on what the other person just said.
+ */
+export async function suggestChemistryFollowUpWithSarvam(params: {
+  partnerName: string;
+  partnerTranscript: string;
+  roundNumber: number;
+  previousPrompts?: string[];
+}): Promise<SarvamSimpleResult<{ prompt: string; tip: string; model: string }>> {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: 'Chemistry Check follow-up prompts require SARVAM_API_KEY configured on the server.',
+    };
+  }
+
+  try {
+    const res = await fetch('https://api.sarvam.ai/v2/chat/completions', {
+      method: 'POST',
+      headers: {
+        'api-subscription-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'sarvam-105b',
+        temperature: 0.72,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You host a gentle 3-minute async voice prompt exchange on Choi Milo. Given what the partner just said, return strictly JSON: {"prompt": "ONE specific, warm follow-up voice prompt under 135 chars referencing their actual words", "tip": "short 8-word recording encouragement"}',
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              partnerName: params.partnerName,
+              roundNumber: params.roundNumber,
+              partnerJustSaid: params.partnerTranscript.slice(0, 450),
+              previousPrompts: (params.previousPrompts || []).slice(-3),
+            }),
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+
+    if (!res.ok) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam 105B chemistry prompt failed (HTTP ${res.status}).`,
+      };
+    }
+
+    const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const raw = json.choices?.[0]?.message?.content;
+    const parsed = raw ? (JSON.parse(raw) as { prompt?: string; tip?: string }) : {};
+    const prompt = (parsed.prompt || '').trim().slice(0, 180);
+    if (!prompt) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: 'Sarvam 105B returned an empty chemistry prompt.',
+      };
+    }
+
+    return {
+      configured: true,
+      ok: true,
+      data: {
+        prompt,
+        tip: (parsed.tip || 'Speak naturally for 20–40 seconds.').trim().slice(0, 90),
+        model: 'sarvam-105b',
+      },
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not generate chemistry prompt: ${err instanceof Error ? err.message : 'Network error'}`,
+    };
+  }
+}
+
 

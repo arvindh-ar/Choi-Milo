@@ -440,10 +440,18 @@ export function createSeededStore(): StoreSchema {
         promptText: 'Introduce yourself in your own cadence',
         audioUrl: aanyaMedia.audioUrl,
         transcript:
-          'Hi! This is a demo audio sample representing Aanya’s voice card. I spend rainy Sundays hunting for annotated paperbacks, spinning old records, and writing letters I actually seal with wax.',
+          'Hi! I’m Aanya — Bengaluru rainy Sundays, annotated paperbacks, spinning old vinyl records, and honestly I still seal handwritten letters with wax. Swalpah calm, swalpah daydreamer.',
         accompanyingText: 'Best listened to with tea or rain in the background.',
         detectedLanguage: 'en-IN',
         speakingRateWpm: 128,
+        vibeScores: { warmth: 92, humor: 68, pacing: 54, energy: 62 },
+        safety: {
+          status: 'demo',
+          clarity: 'clear',
+          prismChecked: true,
+          label: 'Demo · Verified clear',
+          note: 'Harmonic demo placeholder pre-populated with realistic Sarvam metadata.',
+        },
         feedback: 'Demo sample audio — warm harmonic clip generated for prototype playback.',
         analysisSource: 'demo-sample',
         measured: aanyaMedia.measured,
@@ -478,6 +486,13 @@ export function createSeededStore(): StoreSchema {
         accompanyingText: 'Thoughtful attention always wins over grand gestures.',
         detectedLanguage: 'en-IN',
         speakingRateWpm: 122,
+        vibeScores: { warmth: 90, humor: 58, pacing: 48, energy: 55 },
+        safety: {
+          status: 'demo',
+          clarity: 'clear',
+          prismChecked: true,
+          label: 'Demo · Verified clear',
+        },
         analysisSource: 'demo-sample',
         measured: {
           durationSec: aanyaQa.durationSec,
@@ -497,10 +512,17 @@ export function createSeededStore(): StoreSchema {
         promptText: 'Introduce yourself in your own cadence',
         audioUrl: rohanMedia.audioUrl,
         transcript:
-          'Hey, this is a demo sample for Rohan. I design quiet courtyards during the week and chase clear night skies on weekends. Tell me your favourite small ritual.',
+          'Hey, main Rohan hoon from Mumbai. Weekdays go into designing quiet courtyards, and weekends I chase clear night skies with filter coffee. Batao, what is your favourite small Sunday ritual?',
         accompanyingText: 'Recorded as a warm harmonic demo placeholder.',
-        detectedLanguage: 'en-IN',
+        detectedLanguage: 'hi-IN',
         speakingRateWpm: 120,
+        vibeScores: { warmth: 88, humor: 74, pacing: 50, energy: 64 },
+        safety: {
+          status: 'demo',
+          clarity: 'clear',
+          prismChecked: true,
+          label: 'Demo · Verified clear',
+        },
         analysisSource: 'demo-sample',
         measured: rohanMedia.measured,
         tags: [
@@ -522,6 +544,13 @@ export function createSeededStore(): StoreSchema {
         accompanyingText: 'Happy to trade sky charts anytime.',
         detectedLanguage: 'en-IN',
         speakingRateWpm: 126,
+        vibeScores: { warmth: 84, humor: 62, pacing: 54, energy: 60 },
+        safety: {
+          status: 'demo',
+          clarity: 'clear',
+          prismChecked: true,
+          label: 'Demo · Verified clear',
+        },
         analysisSource: 'demo-sample',
         measured: {
           durationSec: rohanQa.durationSec,
@@ -541,10 +570,17 @@ export function createSeededStore(): StoreSchema {
         promptText: 'Introduce yourself in your own cadence',
         audioUrl: meeraMedia.audioUrl,
         transcript:
-          'Demo sample for Meera. I press ferns between dictionary pages and blend spiced tea whenever the monsoon arrives.',
+          'Njan Meera, from Kochi. I press ferns between dictionary pages and blend spiced tulsi chaya whenever monsoon clouds roll over the courtyard. Slow voice letters are my favourite.',
         accompanyingText: 'Slow letters welcome.',
-        detectedLanguage: 'en-IN',
+        detectedLanguage: 'ml-IN',
         speakingRateWpm: 118,
+        vibeScores: { warmth: 94, humor: 66, pacing: 44, energy: 56 },
+        safety: {
+          status: 'demo',
+          clarity: 'clear',
+          prismChecked: true,
+          label: 'Demo · Verified clear',
+        },
         analysisSource: 'demo-sample',
         measured: meeraMedia.measured,
         tags: [{ id: 't-m1', label: 'Storytelling style', origin: 'model-descriptive', enabled: true }],
@@ -558,10 +594,17 @@ export function createSeededStore(): StoreSchema {
         promptText: 'Introduce yourself in your own cadence',
         audioUrl: kabirMedia.audioUrl,
         transcript:
-          'Demo sample for Kabir. Bread rises slowly, playlists take care, and the best jokes happen while washing up.',
+          'Hey yaar, main Kabir hoon in Pune. Sourdough slowly rises, playlists need serious curation, and honestly the best jokes always happen while washing up after dinner.',
         accompanyingText: 'Always taking playlist recommendations.',
-        detectedLanguage: 'en-IN',
+        detectedLanguage: 'hi-IN',
         speakingRateWpm: 138,
+        vibeScores: { warmth: 80, humor: 91, pacing: 72, energy: 82 },
+        safety: {
+          status: 'demo',
+          clarity: 'clear',
+          prismChecked: true,
+          label: 'Demo · Verified clear',
+        },
         analysisSource: 'demo-sample',
         measured: kabirMedia.measured,
         tags: [{ id: 't-k1', label: 'Playful & witty', origin: 'model-descriptive', enabled: true }],
@@ -575,10 +618,17 @@ export function createSeededStore(): StoreSchema {
         promptText: 'Introduce yourself in your own cadence',
         audioUrl: taraMedia.audioUrl,
         transcript:
-          'Demo sample for Tara. Collecting postcards, watercolours, and cozy Studio Ghibli trivia.',
+          'Namaskar, mi Tara! Collecting vintage postcards, sketching rainy cafés in watercolours, and honestly I can defend Studio Ghibli soundtracks for hours.',
         accompanyingText: 'Tell me your comfort animated movie.',
-        detectedLanguage: 'en-IN',
+        detectedLanguage: 'mr-IN',
         speakingRateWpm: 142,
+        vibeScores: { warmth: 86, humor: 88, pacing: 74, energy: 85 },
+        safety: {
+          status: 'demo',
+          clarity: 'clear',
+          prismChecked: true,
+          label: 'Demo · Verified clear',
+        },
         analysisSource: 'demo-sample',
         measured: taraMedia.measured,
         tags: [{ id: 't-t1', label: 'Playful & witty', origin: 'model-descriptive', enabled: true }],
@@ -592,10 +642,17 @@ export function createSeededStore(): StoreSchema {
         promptText: 'Introduce yourself in your own cadence',
         audioUrl: devMedia.audioUrl,
         transcript:
-          'Demo sample for Dev. Ocean currents, vintage radio dramas, and thoughtful late-evening correspondence.',
+          'Vanakkam, naan Dev. Ocean currents, late-night radio dramas, and thoughtful correspondence over filter kaapi. I love answering questions nobody usually asks.',
         accompanyingText: 'I love answering unexpected questions.',
-        detectedLanguage: 'en-IN',
+        detectedLanguage: 'ta-IN',
         speakingRateWpm: 112,
+        vibeScores: { warmth: 82, humor: 60, pacing: 38, energy: 48 },
+        safety: {
+          status: 'demo',
+          clarity: 'clear',
+          prismChecked: true,
+          label: 'Demo · Verified clear',
+        },
         analysisSource: 'demo-sample',
         measured: devMedia.measured,
         tags: [{ id: 't-d1', label: 'Unhurried pacing', origin: 'model-descriptive', enabled: true }],
@@ -726,6 +783,24 @@ export function createSeededStore(): StoreSchema {
         stage: 'chat',
         createdAt: '2026-12-24T19:00:00.000Z',
       },
+      {
+        id: 'm-seed-aanya-kabir',
+        pairKey: 'demo-aanya::demo-kabir',
+        userAId: 'demo-aanya',
+        userBId: 'demo-kabir',
+        originSources: ['gallery'],
+        questionExchange: {
+          questionFromB: 'What album feels like a Sunday morning window with warm toast?',
+          conversationUnlocked: false,
+        },
+        meetingInterest: {
+          userAConsent: false,
+          userBConsent: false,
+          photosRevealed: false,
+        },
+        stage: 'intro',
+        createdAt: '2026-12-27T08:30:00.000Z',
+      },
     ],
     messages: [
       {
@@ -734,6 +809,13 @@ export function createSeededStore(): StoreSchema {
         senderId: 'demo-meera',
         kind: 'text',
         text: 'Your answer about Howl’s garden corner was so vivid! I actually press ferns between old atlases for the same feeling.',
+        detectedLanguage: 'en-IN',
+        safety: {
+          status: 'demo',
+          clarity: 'clear',
+          prismChecked: true,
+          label: 'Demo · Safe',
+        },
         createdAt: '2026-12-25T11:12:00.000Z',
       },
       {
@@ -741,7 +823,21 @@ export function createSeededStore(): StoreSchema {
         matchId: 'm-seed-aanya-meera',
         senderId: 'demo-meera',
         kind: 'voice',
-        text: 'A quick tea note from Kochi (demo audio sample).',
+        text: 'Mazha varumbol njan eppozhum chaya undakkum — rainy evenings in Kochi feel incomplete without cardamom tea and an old book!',
+        transcript:
+          'Mazha varumbol njan eppozhum chaya undakkum — rainy evenings in Kochi feel incomplete without cardamom tea and an old book!',
+        detectedLanguage: 'ml-IN',
+        translatedText:
+          'Whenever it rains I always make tea — rainy evenings in Kochi feel incomplete without cardamom tea and an old book!',
+        translatedLanguage: 'English',
+        isChemistryRound: true,
+        chemistryPrompt: 'Round 1 · Tell me the soundtrack of your favorite rainy evening.',
+        safety: {
+          status: 'demo',
+          clarity: 'clear',
+          prismChecked: true,
+          label: 'Demo · Verified clear',
+        },
         voiceRecordingId: 'rec-meera-intro',
         voiceAudioUrl: meeraMedia.audioUrl,
         voiceDurationSec: meeraMedia.measured.durationSec,
@@ -754,6 +850,7 @@ export function createSeededStore(): StoreSchema {
         senderId: 'demo-aanya',
         kind: 'text',
         text: 'Thank you! That sounds wonderfully peaceful. Whenever you want to trade photos, I’ll click the button too.',
+        detectedLanguage: 'en-IN',
         createdAt: '2026-12-25T11:20:00.000Z',
       },
     ],
@@ -789,8 +886,32 @@ export function createSeededStore(): StoreSchema {
         note: 'Both questions were thoughtfully answered.',
         createdAt: '2026-12-25T10:42:00.000Z',
       },
+      {
+        id: 'ms-seed-kabir-1',
+        matchId: 'm-seed-aanya-kabir',
+        type: 'matched',
+        title: 'Matched',
+        note: 'Matched via The Gallery — Question Exchange pending.',
+        createdAt: '2026-12-27T08:30:00.000Z',
+      },
     ],
-    reports: [],
+    reports: [
+      {
+        id: 'rep-seed-1',
+        reporterId: 'demo-tara',
+        reportedUserId: 'demo-dev',
+        category: 'other',
+        description:
+          'Demo review item: testing the Club Steward evidence workflow. No misconduct occurred — automated patterns alone are never proof.',
+        messageIds: [],
+        evidenceNote: 'Seeded example report so moderators can preview status & Red Card actions.',
+        hasAttachment: false,
+        status: 'submitted',
+        patternFlagNote: 'Demo record only · requires human evidence review.',
+        createdAt: '2026-12-26T15:00:00.000Z',
+        updatedAt: '2026-12-26T15:00:00.000Z',
+      },
+    ],
     moderationActions: [],
     events: [],
   };
@@ -804,7 +925,72 @@ export function loadStore(): StoreSchema {
   if (fs.existsSync(STORE_FILE)) {
     try {
       const raw = fs.readFileSync(STORE_FILE, 'utf8');
-      cachedStore = JSON.parse(raw) as StoreSchema;
+      const loaded = JSON.parse(raw) as StoreSchema;
+      // Non-destructively backfill new voice-first demo metadata on existing store.json files
+      const defaultsById = new Map<string, { vibeScores?: typeof loaded.voiceRecordings[number]['vibeScores']; safety?: typeof loaded.voiceRecordings[number]['safety']; transcript?: string; detectedLanguage?: string }>([
+        ['rec-aanya-intro', { vibeScores: { warmth: 92, humor: 68, pacing: 54, energy: 62 }, safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+        ['rec-aanya-qa1', { vibeScores: { warmth: 90, humor: 58, pacing: 48, energy: 55 }, safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+        ['rec-rohan-intro', { vibeScores: { warmth: 88, humor: 74, pacing: 50, energy: 64 }, detectedLanguage: 'hi-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+        ['rec-rohan-qa1', { vibeScores: { warmth: 84, humor: 62, pacing: 54, energy: 60 }, safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+        ['rec-meera-intro', { vibeScores: { warmth: 94, humor: 66, pacing: 44, energy: 56 }, detectedLanguage: 'ml-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+        ['rec-kabir-intro', { vibeScores: { warmth: 80, humor: 91, pacing: 72, energy: 82 }, detectedLanguage: 'hi-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+        ['rec-tara-intro', { vibeScores: { warmth: 86, humor: 88, pacing: 74, energy: 85 }, detectedLanguage: 'mr-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+        ['rec-dev-intro', { vibeScores: { warmth: 82, humor: 60, pacing: 38, energy: 48 }, detectedLanguage: 'ta-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+      ]);
+      for (const r of loaded.voiceRecordings) {
+        const d = defaultsById.get(r.id);
+        if (d) {
+          if (!r.vibeScores && d.vibeScores) r.vibeScores = d.vibeScores;
+          if (!r.safety && d.safety) r.safety = d.safety;
+          if (d.detectedLanguage && r.detectedLanguage === 'en-IN') r.detectedLanguage = d.detectedLanguage;
+        }
+      }
+      const meeraMsg = loaded.messages.find((m) => m.id === 'msg-seed-2');
+      if (meeraMsg && !meeraMsg.translatedText) {
+        meeraMsg.transcript =
+          'Mazha varumbol njan eppozhum chaya undakkum — rainy evenings in Kochi feel incomplete without cardamom tea and an old book!';
+        meeraMsg.detectedLanguage = 'ml-IN';
+        meeraMsg.translatedText =
+          'Whenever it rains I always make tea — rainy evenings in Kochi feel incomplete without cardamom tea and an old book!';
+        meeraMsg.translatedLanguage = 'English';
+        meeraMsg.isChemistryRound = true;
+        meeraMsg.chemistryPrompt = 'Round 1 · Tell me the soundtrack of your favorite rainy evening.';
+        meeraMsg.safety = { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' };
+      }
+      if (!loaded.matches.some((m) => m.id === 'm-seed-aanya-kabir')) {
+        loaded.matches.push({
+          id: 'm-seed-aanya-kabir',
+          pairKey: 'demo-aanya::demo-kabir',
+          userAId: 'demo-aanya',
+          userBId: 'demo-kabir',
+          originSources: ['gallery'],
+          questionExchange: {
+            questionFromB: 'What album feels like a Sunday morning window with warm toast?',
+            conversationUnlocked: false,
+          },
+          meetingInterest: { userAConsent: false, userBConsent: false, photosRevealed: false },
+          stage: 'intro',
+          createdAt: '2026-12-27T08:30:00.000Z',
+        });
+      }
+      if (!loaded.reports.length) {
+        loaded.reports.push({
+          id: 'rep-seed-1',
+          reporterId: 'demo-tara',
+          reportedUserId: 'demo-dev',
+          category: 'other',
+          description:
+            'Demo review item: testing the Club Steward evidence workflow. No misconduct occurred — automated patterns alone are never proof.',
+          messageIds: [],
+          evidenceNote: 'Seeded example report so moderators can preview status & Red Card actions.',
+          hasAttachment: false,
+          status: 'submitted',
+          patternFlagNote: 'Demo record only · requires human evidence review.',
+          createdAt: '2026-12-26T15:00:00.000Z',
+          updatedAt: '2026-12-26T15:00:00.000Z',
+        });
+      }
+      cachedStore = loaded;
       return cachedStore;
     } catch {
       const backupPath = path.join(DATA_DIR, `store.corrupt-${Date.now()}.json`);

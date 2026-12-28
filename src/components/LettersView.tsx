@@ -4,17 +4,24 @@ import {
   Ban,
   Calendar,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Flag,
   Flower2,
   Heart,
+  Keyboard,
   Languages,
   Lock,
   MessageCircle,
   Mic,
+  Pause,
+  Play,
   Send,
   ShieldAlert,
   Sparkles,
+  Square,
+  Timer,
   Unlock,
   Volume2,
   X,
@@ -23,10 +30,13 @@ import type {
   MatchSummaryView,
   Message,
   ReportCategory,
+  VoiceCompatibilityInsight,
+  VoiceSafetyInfo,
   VoiceRecording,
 } from '../../shared/types.ts';
-import { CURATED_PROMPTS, CURATED_QUESTIONS } from '../../shared/types.ts';
+import { BULBUL_VOICES, CURATED_PROMPTS, CURATED_QUESTIONS } from '../../shared/types.ts';
 import { api, type SelfUser } from '../lib/api.ts';
+import { blobToDataUrl, formatDuration, measureAudioBlob } from '../lib/audio.ts';
 import {
   blockUserFs,
   getActiveUid,
@@ -42,6 +52,7 @@ import {
   updateMutualRevealFs,
 } from '../lib/firestoreService.ts';
 import { AudioPlayer } from './AudioPlayer.tsx';
+import { VoiceSafetyBadge } from './VoiceMeta.tsx';
 import {
   ChronicleSprig,
   OutlineHeart,
@@ -120,6 +131,60 @@ export function LettersView({
   const [translations, setTranslations] = useState<Record<string, string>>({});
   const [translatingId, setTranslatingId] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [expandedTranscripts, setExpandedTranscripts] = useState<Record<string, boolean>>({});
+  const [localVoiceMeta, setLocalVoiceMeta] = useState<
+    Record<string, { transcript?: string; detectedLanguage?: string; translatedText?: string; translatedLanguage?: string; safety?: VoiceSafetyInfo; isChemistryRound?: boolean; chemistryPrompt?: string }>
+  >({});
+
+  // Voice-first composer state
+  const [showTextComposer, setShowTextComposer] = useState(false);
+  const [isRecordingLetter, setIsRecordingLetter] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const [processingVoiceLetter, setProcessingVoiceLetter] = useState(false);
+  const [voiceRecordTarget, setVoiceRecordTarget] = useState<'thread' | 'chemistry'>('thread');
+  const letterRecorderRef = useRef<MediaRecorder | null>(null);
+  const letterStreamRef = useRef<MediaStream | null>(null);
+  const letterChunksRef = useRef<Blob[]>([]);
+  const letterTimerRef = useRef<number | null>(null);
+  const letterElapsedRef = useRef(0);
+  const letterCancelRef = useRef(false);
+
+  // Voice Compatibility & Chemistry Check state
+  const [compatByMatch, setCompatByMatch] = useState<Record<string, VoiceCompatibilityInsight>>({});
+  const [loadingCompat, setLoadingCompat] = useState(false);
+  const [showCompatCard, setShowCompatCard] = useState(false);
+  const [showChemistry, setShowChemistry] = useState(false);
+  const [chemistryPrompt, setChemistryPrompt] = useState(
+    'In 30 seconds, share one tiny ritual from your week that always softens a hard day.'
+  );
+  const [chemistryTip, setChemistryTip] = useState(
+    'React to what they just said before introducing your own story.'
+  );
+  const [chemistryLoading, setChemistryLoading] = useState(false);
+  const [chemistryTimerSec, setChemistryTimerSec] = useState(180);
+  const [chemistryTimerRunning, setChemistryTimerRunning] = useState(false);
+
+  // Accessibility: Read Thread Aloud with Bulbul voice + speed
+  const [bulbulVoice, setBulbulVoice] = useState<string>(() => {
+    try {
+      return localStorage.getItem('choi_milo_bulbul_voice') || BULBUL_VOICES[0].id;
+    } catch {
+      return BULBUL_VOICES[0].id;
+    }
+  });
+  const [bulbulPace, setBulbulPace] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('choi_milo_bulbul_pace'));
+      return [0.85, 1, 1.25].includes(saved) ? saved : 1;
+    } catch {
+      return 1;
+    }
+  });
+  const [showAudioControls, setShowAudioControls] = useState(false);
+  const [readingThreadAloud, setReadingThreadAloud] = useState(false);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const stopReadAloudRef = useRef(false);
+
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const useFs = isFirestoreActive(user);
@@ -159,6 +224,9 @@ export function LettersView({
   };
 
   useEffect(() => {
+    stopReadAloud();
+    setShowCompatCard(false);
+    setChemistryTimerRunning(false);
     if (!effectiveId) {
       setActiveMatch(null);
       setMessages([]);
@@ -228,12 +296,113 @@ export function LettersView({
     }
   };
 
+  const saveBulbulVoice = (voiceId: string) => {
+    setBulbulVoice(voiceId);
+    try {
+      localStorage.setItem('choi_milo_bulbul_voice', voiceId);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const saveBulbulPace = (pace: number) => {
+    setBulbulPace(pace);
+    try {
+      localStorage.setItem('choi_milo_bulbul_pace', String(pace));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  useEffect(() => {
+    if (!chemistryTimerRunning) return;
+    const id = window.setInterval(() => {
+      setChemistryTimerSec((prev) => {
+        if (prev <= 1) {
+          setChemistryTimerRunning(false);
+          onNotice('3-minute Chemistry Check timer finished.', 'info');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chemistryTimerRunning]);
+
+  useEffect(() => {
+    return () => {
+      stopReadAloudRef.current = true;
+      activeAudioRef.current?.pause();
+      if (letterTimerRef.current) window.clearInterval(letterTimerRef.current);
+      letterStreamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  const stopReadAloud = () => {
+    stopReadAloudRef.current = true;
+    activeAudioRef.current?.pause();
+    activeAudioRef.current = null;
+    setReadingThreadAloud(false);
+    setSpeakingId(null);
+  };
+
+  const handleReadThreadAloud = async () => {
+    if (readingThreadAloud) {
+      stopReadAloud();
+      return;
+    }
+    if (!activeMatch || messages.length === 0) {
+      onNotice('No letters in this thread to read aloud yet.', 'info');
+      return;
+    }
+    stopReadAloudRef.current = false;
+    setReadingThreadAloud(true);
+    const targetLang = user.languages[0] || 'English';
+    try {
+      for (const msg of messages) {
+        if (stopReadAloudRef.current) break;
+        const meta = localVoiceMeta[msg.id];
+        const senderLabel = msg.senderId === currentSenderId ? 'You said' : `${activeMatch.partner.displayName} said`;
+        const spokenBody =
+          translations[msg.id] ||
+          meta?.translatedText ||
+          msg.translatedText ||
+          meta?.transcript ||
+          msg.transcript ||
+          msg.text;
+        if (!spokenBody?.trim()) continue;
+        setSpeakingId(msg.id);
+        const res = await api.synthesizeSpeech(`${senderLabel}: ${spokenBody}`, targetLang, {
+          speaker: bulbulVoice,
+          pace: bulbulPace,
+        });
+        if (stopReadAloudRef.current) break;
+        await new Promise<void>((resolve) => {
+          const audio = new Audio(res.audioDataUrl);
+          activeAudioRef.current = audio;
+          audio.playbackRate = 1;
+          audio.onended = () => resolve();
+          audio.onerror = () => resolve();
+          audio.play().catch(() => resolve());
+        });
+      }
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Sarvam Bulbul TTS unavailable.', 'error');
+    } finally {
+      activeAudioRef.current = null;
+      setSpeakingId(null);
+      setReadingThreadAloud(false);
+    }
+  };
+
   const handleTranslateMessage = async (msg: Message) => {
-    if (!msg.text || translatingId === msg.id) return;
+    const sourceText = localVoiceMeta[msg.id]?.transcript || msg.transcript || msg.text;
+    if (!sourceText || translatingId === msg.id) return;
     setTranslatingId(msg.id);
     try {
       const targetLang = user.languages[0] || 'English';
-      const res = await api.translateText(msg.text, targetLang);
+      const res = await api.translateText(sourceText, targetLang);
       setTranslations((prev) => ({ ...prev, [msg.id]: res.translatedText }));
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Sarvam translation unavailable.', 'error');
@@ -242,18 +411,228 @@ export function LettersView({
     }
   };
 
-  const handleSpeakMessage = async (msg: Message) => {
-    if (!msg.text || speakingId === msg.id) return;
+  const handleSpeakMessage = async (msg: Message, inMyLanguage = false) => {
+    if (speakingId === msg.id) {
+      stopReadAloud();
+      return;
+    }
+    const meta = localVoiceMeta[msg.id];
+    const targetLang = user.languages[0] || 'English';
+    let textToSpeak =
+      (inMyLanguage
+        ? translations[msg.id] || meta?.translatedText || msg.translatedText
+        : undefined) ||
+      meta?.transcript ||
+      msg.transcript ||
+      msg.text;
+    if (!textToSpeak) return;
+
+    stopReadAloudRef.current = false;
     setSpeakingId(msg.id);
     try {
-      const res = await api.synthesizeSpeech(msg.text, user.languages[0] || 'English');
+      if (inMyLanguage && !translations[msg.id] && !meta?.translatedText && !msg.translatedText) {
+        const tr = await api.translateText(textToSpeak, targetLang);
+        setTranslations((prev) => ({ ...prev, [msg.id]: tr.translatedText }));
+        textToSpeak = tr.translatedText;
+      }
+      const res = await api.synthesizeSpeech(textToSpeak, targetLang, {
+        speaker: bulbulVoice,
+        pace: bulbulPace,
+      });
       const audio = new Audio(res.audioDataUrl);
+      activeAudioRef.current = audio;
       audio.onended = () => setSpeakingId(null);
       audio.onerror = () => setSpeakingId(null);
       await audio.play();
     } catch (err) {
       setSpeakingId(null);
       onNotice(err instanceof Error ? err.message : 'Sarvam voice playback unavailable.', 'error');
+    }
+  };
+
+  const handleFetchVoiceCompatibility = async () => {
+    if (!activeMatch) return;
+    setShowCompatCard(true);
+    if (compatByMatch[activeMatch.match.id]) return;
+    setLoadingCompat(true);
+    try {
+      const partnerTranscripts = activeMatch.partner.voiceRecordings
+        .map((r) => r.transcript)
+        .filter(Boolean);
+      const sharedInterests = user.interests.filter((i) =>
+        activeMatch.partner.interests.some((pi) => pi.toLowerCase() === i.toLowerCase())
+      );
+      const insight = await api.getVoiceCompatibility({
+        targetUserId: activeMatch.partner.id,
+        partnerName: activeMatch.partner.displayName,
+        partnerTranscripts,
+        partnerTags: activeMatch.partner.communicationTags,
+        sharedInterests,
+      });
+      setCompatByMatch((prev) => ({ ...prev, [activeMatch.match.id]: insight }));
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Sarvam voice compatibility unavailable.', 'error');
+    } finally {
+      setLoadingCompat(false);
+    }
+  };
+
+  const handleGetChemistryFollowUp = async () => {
+    if (!activeMatch) return;
+    setChemistryLoading(true);
+    try {
+      const partnerVoiceMsgs = messages.filter(
+        (m) => m.senderId !== currentSenderId && (m.transcript || m.text)
+      );
+      const latest = partnerVoiceMsgs[partnerVoiceMsgs.length - 1];
+      const latestTranscript =
+        (latest && (localVoiceMeta[latest.id]?.transcript || latest.transcript || latest.text)) ||
+        activeMatch.partner.voiceRecordings[0]?.transcript ||
+        activeMatch.partner.bio;
+      const previousPrompts = messages
+        .map((m) => localVoiceMeta[m.id]?.chemistryPrompt || m.chemistryPrompt)
+        .filter((p): p is string => Boolean(p));
+      const roundNumber = Math.min(3, previousPrompts.length + 1);
+
+      const res = await api.getChemistryPrompt({
+        partnerName: activeMatch.partner.displayName,
+        partnerTranscript: latestTranscript,
+        roundNumber,
+        previousPrompts,
+      });
+      setChemistryPrompt(res.prompt);
+      setChemistryTip(res.tip);
+      onNotice('Fresh Sarvam 105B follow-up ready.', 'success');
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Sarvam Chemistry Check follow-up unavailable.', 'error');
+    } finally {
+      setChemistryLoading(false);
+    }
+  };
+
+  const cleanupLetterRecorder = () => {
+    if (letterTimerRef.current) window.clearInterval(letterTimerRef.current);
+    letterTimerRef.current = null;
+    letterStreamRef.current?.getTracks().forEach((t) => t.stop());
+    letterStreamRef.current = null;
+    letterRecorderRef.current = null;
+    setIsRecordingLetter(false);
+    setRecordingSec(0);
+    letterElapsedRef.current = 0;
+  };
+
+  const startVoiceLetterRecording = async (target: 'thread' | 'chemistry' = 'thread') => {
+    if (!activeMatch || processingVoiceLetter) return;
+    if (isRecordingLetter) {
+      letterCancelRef.current = false;
+      letterRecorderRef.current?.stop();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      letterStreamRef.current = stream;
+      letterCancelRef.current = false;
+      setVoiceRecordTarget(target);
+      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      letterChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) letterChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        const wasCancelled = letterCancelRef.current;
+        const durationFallback = Math.max(1, letterElapsedRef.current);
+        const finalType = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(letterChunksRef.current, { type: finalType });
+        cleanupLetterRecorder();
+        if (wasCancelled || blob.size === 0 || !activeMatch) return;
+
+        setProcessingVoiceLetter(true);
+        try {
+          const dataUrl = await blobToDataUrl(blob);
+          const measured = await measureAudioBlob(blob, durationFallback);
+          const targetLang = activeMatch.partner.languages[0] || 'English';
+          const res = await api.sendVoiceLetter({
+            matchId: useFs ? undefined : activeMatch.match.id,
+            dataUrl,
+            targetLanguage: targetLang,
+            chemistryPrompt: target === 'chemistry' ? chemistryPrompt : undefined,
+            isChemistryRound: target === 'chemistry',
+            measured,
+          });
+          if (useFs) {
+            await sendRealtimeMessageFs(activeMatch.match.id, {
+              kind: 'voice',
+              text: res.transcript || res.recording.promptText || 'Voice letter',
+              voiceRecordingId: res.recording.id,
+              voiceAudioUrl: res.recording.audioUrl,
+              voiceDurationSec: res.recording.measured?.durationSec || measured.durationSec,
+              waveformPeaks: res.recording.measured?.waveformPeaks || measured.waveformPeaks,
+            });
+          } else if (res.message) {
+            const msgId = res.message.id;
+            setMessages((prev) => [...prev, res.message!]);
+            setLocalVoiceMeta((prev) => ({
+              ...prev,
+              [msgId]: {
+                transcript: res.transcript,
+                detectedLanguage: res.detectedLanguage,
+                translatedText: res.translatedText,
+                translatedLanguage: res.translatedLanguage,
+                safety: res.safety,
+                isChemistryRound: target === 'chemistry',
+                chemistryPrompt: target === 'chemistry' ? chemistryPrompt : undefined,
+              },
+            }));
+            setExpandedTranscripts((prev) => ({ ...prev, [msgId]: true }));
+          }
+          onNotice(
+            target === 'chemistry'
+              ? 'Chemistry Check reply transcribed, safety-checked, and sent.'
+              : res.translatedText
+                ? `Voice letter sent & translated to ${res.translatedLanguage || targetLang}.`
+                : 'Voice letter transcribed, safety-checked, and sent.',
+            'success'
+          );
+        } catch (err) {
+          onNotice(
+            err instanceof Error
+              ? err.message
+              : 'Sarvam voice letter pipeline unavailable (check SARVAM_API_KEY).',
+            'error'
+          );
+        } finally {
+          setProcessingVoiceLetter(false);
+        }
+      };
+      letterRecorderRef.current = recorder;
+      recorder.start(200);
+      letterElapsedRef.current = 0;
+      setRecordingSec(0);
+      setIsRecordingLetter(true);
+      letterTimerRef.current = window.setInterval(() => {
+        letterElapsedRef.current += 1;
+        setRecordingSec(letterElapsedRef.current);
+        if (letterElapsedRef.current >= 60) {
+          letterRecorderRef.current?.stop();
+        }
+      }, 1000);
+    } catch {
+      cleanupLetterRecorder();
+      onNotice('Microphone permission is required to send a voice letter.', 'error');
+    }
+  };
+
+  const cancelVoiceLetterRecording = () => {
+    letterCancelRef.current = true;
+    if (letterRecorderRef.current && letterRecorderRef.current.state !== 'inactive') {
+      letterRecorderRef.current.stop();
+    } else {
+      cleanupLetterRecorder();
     }
   };
 
@@ -599,30 +978,72 @@ export function LettersView({
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       {activeMatch.exchangeStatus === 'unlocked' && !activeMatch.match.closedAt && (
-                        <button
-                          type="button"
-                          onClick={() => setShowRevealModal(true)}
-                          className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
-                            activeMatch.match.meetingInterest.photosRevealed
-                              ? 'bg-[#6C7058] text-[#FCF4EC]'
-                              : activeMatch.myMeetConsent
-                                ? 'border border-[#A96B63] bg-[#A96B63]/14 text-[#A96B63]'
-                                : 'bg-[#A96B63] text-[#FCF4EC]'
-                          }`}
-                        >
-                          {activeMatch.match.meetingInterest.photosRevealed ? (
-                            <Unlock className="h-3.5 w-3.5" />
-                          ) : (
-                            <Heart className="h-3.5 w-3.5" />
-                          )}
-                          <span>
-                            {activeMatch.match.meetingInterest.photosRevealed
-                              ? 'Photos revealed'
-                              : activeMatch.myMeetConsent
-                                ? 'Waiting for them'
-                                : "I'd like to meet you."}
-                          </span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleFetchVoiceCompatibility}
+                            className="inline-flex items-center gap-1 rounded-full border border-[#8B8E76]/45 bg-[#8B8E76]/12 px-3 py-1.5 text-xs font-medium text-[#5A5F47] dark:text-[#D5D9C3] hover:bg-[#8B8E76]/20 cursor-pointer"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            <span>
+                              {compatByMatch[activeMatch.match.id]
+                                ? `${compatByMatch[activeMatch.match.id].score}% Voice`
+                                : 'Voice Match'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setShowChemistry((v) => !v)}
+                            className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                              showChemistry
+                                ? 'border-[#A96B63] bg-[#A96B63]/14 text-[#A96B63]'
+                                : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)]'
+                            }`}
+                          >
+                            <Timer className="h-3 w-3" />
+                            <span>Chemistry Check</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setShowAudioControls((v) => !v)}
+                            title="Read thread aloud with Sarvam Bulbul TTS"
+                            className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                              readingThreadAloud || showAudioControls
+                                ? 'border-[#684637] bg-[#684637] text-[#FBF1E6]'
+                                : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)]'
+                            }`}
+                          >
+                            <Volume2 className="h-3 w-3" />
+                            <span>{readingThreadAloud ? 'Reading…' : 'Listen'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setShowRevealModal(true)}
+                            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                              activeMatch.match.meetingInterest.photosRevealed
+                                ? 'bg-[#6C7058] text-[#FCF4EC]'
+                                : activeMatch.myMeetConsent
+                                  ? 'border border-[#A96B63] bg-[#A96B63]/14 text-[#A96B63]'
+                                  : 'bg-[#A96B63] text-[#FCF4EC]'
+                            }`}
+                          >
+                            {activeMatch.match.meetingInterest.photosRevealed ? (
+                              <Unlock className="h-3.5 w-3.5" />
+                            ) : (
+                              <Heart className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {activeMatch.match.meetingInterest.photosRevealed
+                                ? 'Photos revealed'
+                                : activeMatch.myMeetConsent
+                                  ? 'Waiting for them'
+                                  : "I'd like to meet you."}
+                            </span>
+                          </button>
+                        </>
                       )}
 
                       <button
@@ -690,6 +1111,180 @@ export function LettersView({
                     })}
                   </div>
                 </header>
+
+                {/* Read Thread Aloud Bar (Sarvam Bulbul TTS + Voice Style + Speed) */}
+                {showAudioControls && activeMatch.exchangeStatus === 'unlocked' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-well)]/70 px-4 py-2.5 sm:px-5 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-[var(--text-primary)]">Bulbul voice:</span>
+                      <select
+                        value={bulbulVoice}
+                        onChange={(e) => saveBulbulVoice(e.target.value)}
+                        aria-label="Select Bulbul TTS voice style"
+                        className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-xs"
+                      >
+                        {BULBUL_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label} ({v.tone})
+                          </option>
+                        ))}
+                      </select>
+                      <div className="inline-flex rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+                        {[0.85, 1, 1.25].map((speed) => (
+                          <button
+                            key={speed}
+                            type="button"
+                            onClick={() => saveBulbulPace(speed)}
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-mono cursor-pointer ${
+                              bulbulPace === speed
+                                ? 'bg-[#684637] text-[#FBF1E6]'
+                                : 'text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {speed}x
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleReadThreadAloud}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#684637] px-3.5 py-1.5 text-xs font-medium text-[#FBF1E6] cursor-pointer"
+                      >
+                        {readingThreadAloud ? <Square className="h-3 w-3 fill-current" /> : <Play className="h-3 w-3 fill-current" />}
+                        <span>{readingThreadAloud ? 'Stop reading' : 'Read This Thread Aloud'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Voice Compatibility Insight Drawer */}
+                {showCompatCard && (
+                  <div className="border-b border-[var(--border-subtle)] bg-[#8B8E76]/10 px-4 py-3.5 sm:px-5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <p className="flex items-center gap-1.5 text-xs font-medium text-[#5A5F47] dark:text-[#D5D9C3]">
+                          <Sparkles className="h-3.5 w-3.5" />
+                          <span>Sarvam 105B Voice Compatibility</span>
+                        </p>
+                        {loadingCompat ? (
+                          <p className="text-xs text-[var(--text-secondary)]">Comparing spoken rhythms, pacing, and topics…</p>
+                        ) : compatByMatch[activeMatch.match.id] ? (
+                          (() => {
+                            const c = compatByMatch[activeMatch.match.id];
+                            return (
+                              <>
+                                <p className="font-serif text-base font-medium text-[var(--text-primary)]">
+                                  {c.score}% Match — “{c.reason}”
+                                </p>
+                                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                                  <span className="rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-secondary)]">
+                                    Pacing: {c.pacingMatch}
+                                  </span>
+                                  <span className="rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[var(--text-secondary)]">
+                                    Energy: {c.energyMatch}
+                                  </span>
+                                  {c.highlights.map((h) => (
+                                    <span key={h} className="rounded-full border border-[#8B8E76]/40 px-2.5 py-0.5 text-[#5A5F47] dark:text-[#D5D9C3]">
+                                      {h}
+                                    </span>
+                                  ))}
+                                </div>
+                              </>
+                            );
+                          })()
+                        ) : (
+                          <p className="text-xs text-[var(--text-muted)]">
+                            Unavailable right now. Configure SARVAM_API_KEY on the server for live Sarvam 105B scoring.
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowCompatCard(false)}
+                        aria-label="Close voice compatibility"
+                        className="rounded-full p-1 text-[var(--text-muted)] hover:bg-[var(--bg-well)] cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* 3-Minute Guided Chemistry Check Exchange */}
+                {showChemistry && activeMatch.exchangeStatus === 'unlocked' && !activeMatch.match.closedAt && (
+                  <div className="border-b border-[var(--border-subtle)] bg-[#A96B63]/8 px-4 py-4 sm:px-5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="flex items-center gap-1.5 text-xs font-medium text-[#91554D] dark:text-[#F0C7C0]">
+                          <Timer className="h-3.5 w-3.5" />
+                          <span>3-Minute Guided Chemistry Check</span>
+                        </p>
+                        <p className="text-[11px] text-[var(--text-secondary)]">
+                          Turn-based voice prompt exchange reacting to what {activeMatch.partner.displayName} just said.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-sm font-medium tabular-nums text-[var(--text-primary)]">
+                          {formatDuration(chemistryTimerSec)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setChemistryTimerRunning((v) => !v)}
+                          className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] cursor-pointer"
+                        >
+                          {chemistryTimerRunning ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                          <span>{chemistryTimerRunning ? 'Pause' : 'Start'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChemistryTimerRunning(false);
+                            setChemistryTimerSec(180);
+                          }}
+                          className="rounded-full border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-muted)] cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
+                    <div className="stationery-inset rounded-2xl p-3 space-y-1">
+                      <p className="font-serif text-sm sm:text-base font-medium text-[var(--text-primary)]">
+                        “{chemistryPrompt}”
+                      </p>
+                      <p className="text-[11px] text-[var(--text-muted)]">{chemistryTip}</p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={processingVoiceLetter}
+                        onClick={() => startVoiceLetterRecording('chemistry')}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium text-[#FCF4EC] cursor-pointer ${
+                          isRecordingLetter && voiceRecordTarget === 'chemistry'
+                            ? 'bg-[#684637]'
+                            : 'bg-[#A96B63]'
+                        }`}
+                      >
+                        <Mic className="h-3.5 w-3.5" />
+                        <span>
+                          {isRecordingLetter && voiceRecordTarget === 'chemistry'
+                            ? `Stop & send (${formatDuration(recordingSec)})`
+                            : 'Record Chemistry Reply'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={chemistryLoading}
+                        onClick={handleGetChemistryFollowUp}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        <Sparkles className="h-3 w-3 text-[#A96B63]" />
+                        <span>{chemistryLoading ? 'Listening…' : 'Next Sarvam 105B follow-up'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Connection Chronicle Drawer — Exact replica of Phone 8 */}
                 {showChronicle && (
@@ -959,11 +1554,27 @@ export function LettersView({
 
                       {messages.map((msg) => {
                         const mine = msg.senderId === currentSenderId;
+                        const meta = localVoiceMeta[msg.id];
+                        const transcript = meta?.transcript || msg.transcript;
+                        const detectedLang = meta?.detectedLanguage || msg.detectedLanguage;
+                        const preTranslated = meta?.translatedText || msg.translatedText;
+                        const translated = translations[msg.id] || preTranslated;
+                        const safety = meta?.safety || msg.safety;
+                        const isChem = Boolean(meta?.isChemistryRound || msg.isChemistryRound);
+                        const chemPrompt = meta?.chemistryPrompt || msg.chemistryPrompt;
+                        const showTranscript = Boolean(expandedTranscripts[msg.id]);
+
                         return (
                           <div
                             key={msg.id}
                             className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}
                           >
+                            {isChem && chemPrompt && (
+                              <span className="mb-1 inline-flex items-center gap-1 rounded-full bg-[#A96B63]/14 px-2.5 py-0.5 text-[10px] font-medium text-[#91554D] dark:text-[#F0C7C0]">
+                                <Timer className="h-2.5 w-2.5" />
+                                Chemistry Round: “{chemPrompt}”
+                              </span>
+                            )}
                             <div
                               style={{
                                 backgroundColor: mine ? 'var(--bubble-outgoing)' : 'var(--bubble-incoming)',
@@ -974,46 +1585,84 @@ export function LettersView({
                               }`}
                             >
                               {msg.kind === 'voice' && msg.voiceAudioUrl && (
-                                <AudioPlayer
-                                  src={msg.voiceAudioUrl}
-                                  peaks={msg.waveformPeaks}
-                                  durationSec={msg.voiceDurationSec}
-                                  tone={mine ? 'ivory' : 'sage'}
-                                  compact
-                                />
+                                <div className="space-y-2">
+                                  <AudioPlayer
+                                    src={msg.voiceAudioUrl}
+                                    sampleSpeechText={transcript || msg.text}
+                                    peaks={msg.waveformPeaks}
+                                    durationSec={msg.voiceDurationSec}
+                                    playbackRate={bulbulPace}
+                                    tone={mine ? 'ivory' : 'sage'}
+                                    compact
+                                  />
+                                  <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                                    <VoiceSafetyBadge safety={safety} />
+                                    {detectedLang && (
+                                      <span className="rounded-full bg-current/10 px-2 py-0.5 font-mono opacity-85">
+                                        {detectedLang}
+                                      </span>
+                                    )}
+                                    {(transcript || msg.text) && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedTranscripts((prev) => ({
+                                            ...prev,
+                                            [msg.id]: !prev[msg.id],
+                                          }))
+                                        }
+                                        className="inline-flex items-center gap-0.5 font-medium underline underline-offset-2 opacity-85 hover:opacity-100 cursor-pointer"
+                                      >
+                                        {showTranscript ? (
+                                          <ChevronUp className="h-3 w-3" />
+                                        ) : (
+                                          <ChevronDown className="h-3 w-3" />
+                                        )}
+                                        <span>{showTranscript ? 'Hide transcript' : 'Transcript'}</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                  {showTranscript && (transcript || msg.text) && (
+                                    <p className="border-t border-current/15 pt-1.5 font-serif text-xs italic leading-relaxed opacity-90">
+                                      “{transcript || msg.text}”
+                                    </p>
+                                  )}
+                                </div>
                               )}
-                              {msg.text && <p className="leading-relaxed">{msg.text}</p>}
-                              {translations[msg.id] && (
-                                <p className="border-t border-current/15 pt-1.5 text-xs italic opacity-90">
-                                  {translations[msg.id]}
-                                </p>
+                              {msg.kind !== 'voice' && msg.text && <p className="leading-relaxed">{msg.text}</p>}
+                              {translated && (
+                                <div className="border-t border-current/15 pt-1.5 text-xs italic opacity-90">
+                                  <span className="mr-1 font-sans text-[10px] font-medium uppercase tracking-wide not-italic opacity-75">
+                                    Translated ({meta?.translatedLanguage || msg.translatedLanguage || user.languages[0] || 'English'}):
+                                  </span>
+                                  {translated}
+                                </div>
                               )}
                             </div>
-                            <div className="mt-1 flex items-center gap-2 px-1">
+                            <div className="mt-1 flex flex-wrap items-center gap-2.5 px-1">
                               <p className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
                                 {formatTime(msg.createdAt)}
                               </p>
-                              {!mine && msg.text && (
+                              {!mine && (transcript || msg.text) && (
                                 <>
                                   <button
                                     type="button"
                                     disabled={translatingId === msg.id}
                                     onClick={() => handleTranslateMessage(msg)}
-                                    title="Translate with Sarvam AI"
+                                    title="Translate with Sarvam Mayura"
                                     className="inline-flex items-center gap-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                                   >
                                     <Languages className="h-3 w-3" />
-                                    <span>{translatingId === msg.id ? '…' : 'Translate'}</span>
+                                    <span>{translatingId === msg.id ? 'Translating…' : 'Translate'}</span>
                                   </button>
                                   <button
                                     type="button"
-                                    disabled={speakingId === msg.id}
-                                    onClick={() => handleSpeakMessage(msg)}
-                                    title="Play with Sarvam voice"
-                                    className="inline-flex items-center gap-0.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                    onClick={() => handleSpeakMessage(msg, true)}
+                                    title="Translate & speak via Sarvam Bulbul TTS"
+                                    className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[#A96B63] hover:text-[#91554D] cursor-pointer"
                                   >
                                     <Volume2 className="h-3 w-3" />
-                                    <span>{speakingId === msg.id ? 'Playing' : 'Listen'}</span>
+                                    <span>{speakingId === msg.id ? 'Stop' : 'Listen in my language'}</span>
                                   </button>
                                 </>
                               )}
@@ -1024,9 +1673,9 @@ export function LettersView({
                       <div ref={messagesEndRef} />
                     </div>
 
-                    {/* Composer — Exact Phone 6 rounded blush-ivory capsule bar */}
+                    {/* Voice-First Composer: Microphone primary, text secondary */}
                     {!activeMatch.match.closedAt ? (
-                      <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-2">
+                      <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
                         {showVoicePicker && (
                           <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-[var(--bg-well)] p-2.5 text-xs">
                             <select
@@ -1034,7 +1683,7 @@ export function LettersView({
                               onChange={(e) => setSelectedVoiceNoteId(e.target.value)}
                               className="flex-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs"
                             >
-                              <option value="">Choose a recording from Voice Studio…</option>
+                              <option value="">Attach from Voice Studio…</option>
                               {myRecordings.map((r) => (
                                 <option key={r.id} value={r.id}>{r.promptText}</option>
                               ))}
@@ -1045,37 +1694,98 @@ export function LettersView({
                               onClick={handleSendVoiceNote}
                               className="rounded-full bg-[#A96B63] px-4 py-1.5 text-xs font-medium text-[#FCF4EC] disabled:opacity-45 cursor-pointer"
                             >
-                              Send voice note
+                              Send clip
                             </button>
                           </div>
                         )}
-                        <form onSubmit={handleSendText} className="flex items-center gap-2">
-                          <div className="flex flex-1 items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-well)] px-3 py-1.5">
-                            <Flower2 className="h-4 w-4 shrink-0 text-[#A96B63]" aria-hidden="true" />
-                            <input
-                              value={composerText}
-                              onChange={(e) => setComposerText(e.target.value)}
-                              placeholder="Type a message…"
-                              className="min-w-0 flex-1 bg-transparent py-1 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-                            />
+
+                        {isRecordingLetter ? (
+                          <div className="flex items-center justify-between gap-3 rounded-full border border-[#A96B63]/45 bg-[#A96B63]/10 px-4 py-2">
+                            <div className="flex items-center gap-2.5">
+                              <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#A96B63]" />
+                              <span className="font-mono text-sm font-medium tabular-nums text-[var(--text-primary)]">
+                                {formatDuration(recordingSec)} / 1:00
+                              </span>
+                              <span className="hidden text-xs text-[var(--text-secondary)] sm:inline">
+                                Recording voice letter…
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={cancelVoiceLetterRecording}
+                                className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => startVoiceLetterRecording(voiceRecordTarget)}
+                                className="inline-flex items-center gap-1.5 rounded-full bg-[#A96B63] px-4 py-1.5 text-xs font-medium text-[#FCF4EC] cursor-pointer"
+                              >
+                                <Send className="h-3.5 w-3.5" />
+                                <span>Send voice letter</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={processingVoiceLetter}
+                              onClick={() => startVoiceLetterRecording('thread')}
+                              className="flex flex-1 items-center justify-center gap-2 rounded-full bg-[#684637] px-5 py-2.5 text-sm font-medium text-[#FBF1E6] shadow-xs hover:bg-[#5A3B2E] disabled:opacity-60 cursor-pointer"
+                            >
+                              <Mic className="h-4 w-4" />
+                              <span>
+                                {processingVoiceLetter
+                                  ? 'Transcribing & translating with Sarvam…'
+                                  : 'Tap to record voice letter'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowTextComposer((v) => !v)}
+                              title="Write a text letter instead"
+                              aria-label="Toggle text composer"
+                              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border cursor-pointer ${
+                                showTextComposer
+                                  ? 'border-[#A96B63] bg-[#A96B63]/14 text-[#A96B63]'
+                                  : 'border-[var(--border-subtle)] bg-[var(--bg-well)] text-[var(--text-secondary)]'
+                              }`}
+                            >
+                              <Keyboard className="h-4 w-4" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => setShowVoicePicker((v) => !v)}
-                              aria-label="Attach voice note"
-                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] cursor-pointer"
+                              title="Attach a saved Voice Studio clip"
+                              aria-label="Attach saved voice clip"
+                              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-well)] text-[var(--text-secondary)] cursor-pointer"
                             >
-                              <Mic className="h-4 w-4" />
+                              <Flower2 className="h-4 w-4 text-[#A96B63]" />
                             </button>
                           </div>
-                          <button
-                            type="submit"
-                            disabled={sending || !composerText.trim()}
-                            aria-label="Send message"
-                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#A96B63] text-[#FCF4EC] shadow-xs disabled:opacity-45 cursor-pointer"
-                          >
-                            <Send className="h-4 w-4" />
-                          </button>
-                        </form>
+                        )}
+
+                        {showTextComposer && !isRecordingLetter && (
+                          <form onSubmit={handleSendText} className="flex items-center gap-2">
+                            <input
+                              value={composerText}
+                              onChange={(e) => setComposerText(e.target.value)}
+                              placeholder="Or type a short note…"
+                              className="min-w-0 flex-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-well)] px-4 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              disabled={sending || !composerText.trim()}
+                              aria-label="Send text message"
+                              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#A96B63] text-[#FCF4EC] shadow-xs disabled:opacity-45 cursor-pointer"
+                            >
+                              <Send className="h-4 w-4" />
+                            </button>
+                          </form>
+                        )}
                       </div>
                     ) : (
                       <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3 text-center text-xs text-[var(--text-muted)]">

@@ -93,7 +93,7 @@ export default function App() {
     }, 4500);
   };
 
-  const loadUserWorkspace = async () => {
+  const loadUserWorkspace = async (preserveUser?: SelfUser) => {
     setRetryingPersonas(true);
     setBootstrapError(null);
     try {
@@ -103,8 +103,9 @@ export default function App() {
       setMyRecordings(boot.myRecordings);
       setMyAnswers(boot.myAnswers);
       setSarvamConfigured(boot.sarvamConfigured);
-      setUser(boot.user);
-      if (boot.user) {
+      const effectiveUser = boot.user ?? preserveUser ?? null;
+      setUser(effectiveUser);
+      if (effectiveUser) {
         const [matchRes, savedRes] = await Promise.all([
           api.getMatches().catch(() => ({ matches: [] })),
           api.getSaved().catch(() => ({ profiles: [] })),
@@ -172,7 +173,7 @@ export default function App() {
   const handleAuthenticated = async (signedInUser: SelfUser) => {
     setUser(signedInUser);
     setSelectedMatchId(null);
-    await loadUserWorkspace();
+    await loadUserWorkspace(signedInUser);
     setActiveTab(signedInUser.role === 'moderator' ? 'safety' : 'home');
   };
 
@@ -535,6 +536,7 @@ export default function App() {
               questions={questions}
               sarvamConfigured={sarvamConfigured}
               onRecordingsChange={setMyRecordings}
+              onUserChange={setUser}
               onNotice={showNotice}
             />
           )}
