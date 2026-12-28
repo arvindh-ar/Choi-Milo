@@ -69,6 +69,9 @@ type LoginMethod = 'password' | 'otp';
 
 interface OnboardingViewProps {
   demoPersonas: DemoPersonaSummary[];
+  demoPersonasError?: string | null;
+  demoPersonasLoading?: boolean;
+  onRetryPersonas?: () => void;
   darkMode: boolean;
   initialResetOobCode?: string | null;
   onClearResetCode?: () => void;
@@ -78,6 +81,9 @@ interface OnboardingViewProps {
 
 export function OnboardingView({
   demoPersonas,
+  demoPersonasError,
+  demoPersonasLoading,
+  onRetryPersonas,
   darkMode,
   initialResetOobCode,
   onClearResetCode,
@@ -751,7 +757,11 @@ export function OnboardingView({
                   </p>
                   <button
                     type="button"
-                    onClick={() => { clearFeedback(); setMode('demo'); }}
+                    onClick={() => {
+                      clearFeedback();
+                      setMode('demo');
+                      if (demoPersonas.length === 0) onRetryPersonas?.();
+                    }}
                     className="text-[11px] text-[var(--text-muted)] underline-offset-4 hover:text-[var(--text-primary)] hover:underline cursor-pointer"
                   >
                     Explore as a demo member
@@ -890,28 +900,55 @@ export function OnboardingView({
                     </p>
                   </div>
                 </div>
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  {demoPersonas.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleDemoSelect(p.id)}
-                      className="flex items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-3 text-left transition-colors hover:border-[#A96B63]/60 hover:bg-[var(--bg-well)] cursor-pointer"
-                    >
-                      <VintageAvatar avatarId={p.avatarId} size={42} label={p.displayName} />
-                      <div className="min-w-0">
-                        <p className="truncate font-serif text-sm font-medium">
-                          {p.displayName}{' '}
-                          {p.role !== 'moderator' && (
-                            <span className="font-sans text-xs text-[var(--text-muted)]">{p.age}</span>
-                          )}
+                {demoPersonas.length === 0 ? (
+                  <div className="space-y-3 rounded-2xl border border-[#A96B63]/40 bg-[var(--bg-canvas)]/75 p-4 text-xs">
+                    {demoPersonasLoading ? (
+                      <p className="text-[var(--text-secondary)]">Loading demo personas…</p>
+                    ) : (
+                      <>
+                        <p className="font-medium text-[var(--text-primary)]">
+                          Demo personas could not be loaded.
                         </p>
-                        <p className="truncate text-[11px] text-[var(--text-secondary)]">{p.shortTag}</p>
-                      </div>
-                    </button>
-                  ))}
-                </div>
+                        <p className="leading-relaxed text-[var(--text-secondary)]">
+                          {demoPersonasError ||
+                            'The server did not return demo accounts yet. Make sure the app is running with its Express backend (Dockerfile / Container deploy), then retry.'}
+                        </p>
+                        {onRetryPersonas && (
+                          <button
+                            type="button"
+                            onClick={onRetryPersonas}
+                            className="rounded-full bg-[#A96B63] px-4 py-1.5 text-xs font-medium text-[#FCF4EC] hover:bg-[#91554D] cursor-pointer"
+                          >
+                            Retry loading personas
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    {demoPersonas.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleDemoSelect(p.id)}
+                        className="flex items-center gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/75 p-3 text-left transition-colors hover:border-[#A96B63]/60 hover:bg-[var(--bg-well)] cursor-pointer"
+                      >
+                        <VintageAvatar avatarId={p.avatarId} size={42} label={p.displayName} />
+                        <div className="min-w-0">
+                          <p className="truncate font-serif text-sm font-medium">
+                            {p.displayName}{' '}
+                            {p.role !== 'moderator' && (
+                              <span className="font-sans text-xs text-[var(--text-muted)]">{p.age}</span>
+                            )}
+                          </p>
+                          <p className="truncate text-[11px] text-[var(--text-secondary)]">{p.shortTag}</p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 

@@ -122,6 +122,13 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
     throw new ApiError(errMsg, res.status, data?.configured);
   }
 
+  if (res.status !== 204 && !contentType.includes('application/json')) {
+    throw new ApiError(
+      'Backend API is not responding with JSON. Make sure the app is deployed with its Container/Dockerfile server (server.ts), not as a static Vite site.',
+      502
+    );
+  }
+
   return data as T;
 }
 

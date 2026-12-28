@@ -51,6 +51,8 @@ export default function App() {
   });
 
   const [booting, setBooting] = useState(true);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [retryingPersonas, setRetryingPersonas] = useState(false);
   const [user, setUser] = useState<SelfUser | null>(null);
   const [demoPersonas, setDemoPersonas] = useState<DemoPersonaSummary[]>([]);
   const [questions, setQuestions] = useState<ProfileQuestion[]>([]);
@@ -92,6 +94,8 @@ export default function App() {
   };
 
   const loadUserWorkspace = async () => {
+    setRetryingPersonas(true);
+    setBootstrapError(null);
     try {
       const [boot, matchRes, savedRes] = await Promise.all([
         api.bootstrap(),
@@ -106,9 +110,18 @@ export default function App() {
       setUser(boot.user);
       setMatches(matchRes.matches);
       setSavedProfiles(savedRes.profiles);
-    } catch {
-      showNotice('Could not connect to Choi Milo server.', 'error');
+      if (!boot.demoPersonas?.length) {
+        setBootstrapError('No demo personas were returned by the server.');
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not connect to Choi Milo server.';
+      setBootstrapError(msg);
+      showNotice(msg, 'error');
     } finally {
+      setRetryingPersonas(false);
       setBooting(false);
     }
   };
@@ -204,6 +217,9 @@ export default function App() {
     return (
       <OnboardingView
         demoPersonas={demoPersonas}
+        demoPersonasError={bootstrapError}
+        demoPersonasLoading={retryingPersonas}
+        onRetryPersonas={loadUserWorkspace}
         darkMode={darkMode}
         initialResetOobCode={resetOobCode}
         onClearResetCode={() => {

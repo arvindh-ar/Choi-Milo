@@ -13,6 +13,11 @@ export interface VerifiedFirebaseToken {
 }
 
 function getProjectId(): string | null {
+  const envProjectId =
+    process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '';
+  if (envProjectId && envProjectId !== 'remixed-project-id') {
+    return envProjectId;
+  }
   try {
     const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
     if (!fs.existsSync(cfgPath)) return null;
