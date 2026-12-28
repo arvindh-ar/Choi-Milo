@@ -4,10 +4,16 @@ import type { StoreSchema } from '../shared/types.ts';
 import { CURATED_PROMPTS } from '../shared/types.ts';
 import { synthesizeDemoWav } from './audioSynth.ts';
 
-export const DATA_DIR =
-  process.env.VERCEL === '1'
-    ? path.join('/tmp', 'choi-milo-data')
-    : path.resolve(process.cwd(), 'data');
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL ||
+    process.env.VERCEL_ENV ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+    process.env.LAMBDA_TASK_ROOT
+);
+
+export const DATA_DIR = IS_SERVERLESS
+  ? path.join('/tmp', 'choi-milo-data')
+  : path.resolve(process.cwd(), 'data');
 export const STORE_FILE = path.join(DATA_DIR, 'store.json');
 export const AUDIO_DIR = path.join(DATA_DIR, 'audio');
 export const PHOTOS_DIR = path.join(DATA_DIR, 'photos');

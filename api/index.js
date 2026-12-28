@@ -1,9 +1,12 @@
-// server/app.ts
-import "dotenv/config";
-import crypto3 from "node:crypto";
-import fs3 from "node:fs";
-import path3 from "node:path";
-import express from "express";
+var __defProp = Object.defineProperty;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+};
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
 
 // server/audioSynth.ts
 function synthesizeDemoWav(options) {
@@ -111,15 +114,13 @@ function measureWavBuffer(buffer) {
     waveformPeaks: peaks
   };
 }
+var init_audioSynth = __esm({
+  "server/audioSynth.ts"() {
+  }
+});
 
 // server/domain.ts
 import crypto from "node:crypto";
-var DomainError = class extends Error {
-  constructor(message, statusCode = 400) {
-    super(message);
-    this.statusCode = statusCode;
-  }
-};
 function makePairKey(userId1, userId2) {
   return [userId1, userId2].sort().join("::");
 }
@@ -666,6 +667,17 @@ function buildMatchSummary(store, match, viewerId) {
     myPhotoUrl: meUser.privatePhotoPath ? `/api/me/photo` : void 0
   };
 }
+var DomainError;
+var init_domain = __esm({
+  "server/domain.ts"() {
+    DomainError = class extends Error {
+      constructor(message, statusCode = 400) {
+        super(message);
+        this.statusCode = statusCode;
+      }
+    };
+  }
+});
 
 // server/recommendation.ts
 function intersectCaseInsensitive(a, b) {
@@ -808,12 +820,15 @@ function getDiscoveryFeed(store, viewerId, source, options = {}) {
     return a.displayName.localeCompare(b.displayName);
   });
 }
+var init_recommendation = __esm({
+  "server/recommendation.ts"() {
+    init_domain();
+  }
+});
 
 // server/firebaseAuth.ts
 import fs from "node:fs";
 import path from "node:path";
-import { getApp, getApps, initializeApp } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
 function getProjectId() {
   const envProjectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || "";
   if (envProjectId && envProjectId !== "remixed-project-id") {
@@ -829,15 +844,17 @@ function getProjectId() {
     return null;
   }
 }
-function ensureAdminApp() {
+async function ensureAdminApp() {
+  const { getApp: getApp2, getApps, initializeApp } = await import("firebase-admin/app");
   const projectId = getProjectId();
   if (!projectId) {
     throw new Error("Firebase project configuration is missing or incomplete.");
   }
-  return getApps().length ? getApp() : initializeApp({ projectId });
+  return getApps().length ? getApp2() : initializeApp({ projectId });
 }
 async function verifyFirebaseIdToken(idToken) {
-  const app2 = ensureAdminApp();
+  const app2 = await ensureAdminApp();
+  const { getAuth } = await import("firebase-admin/auth");
   const decoded = await getAuth(app2).verifyIdToken(idToken);
   return {
     uid: decoded.uid,
@@ -848,24 +865,13 @@ async function verifyFirebaseIdToken(idToken) {
     signInProvider: decoded.firebase?.sign_in_provider
   };
 }
+var init_firebaseAuth = __esm({
+  "server/firebaseAuth.ts"() {
+  }
+});
 
 // server/sarvam.ts
 import crypto2 from "node:crypto";
-var VALID_CATEGORIES = /* @__PURE__ */ new Set([
-  "communication_style",
-  "delivery_style",
-  "conversational"
-]);
-var VALID_PITCH_VARIATION = /* @__PURE__ */ new Set([
-  "steady",
-  "moderate",
-  "high"
-]);
-var VALID_VOCAL_ENERGY = /* @__PURE__ */ new Set([
-  "calm",
-  "moderate",
-  "high"
-]);
 function isSarvamConfigured() {
   return Boolean(process.env.SARVAM_API_KEY && process.env.SARVAM_API_KEY.trim().length > 0);
 }
@@ -1107,29 +1113,6 @@ async function analyzeWithSarvam(params) {
     };
   }
 }
-var SARVAM_LANG_MAP = {
-  english: "en-IN",
-  hindi: "hi-IN",
-  tamil: "ta-IN",
-  malayalam: "ml-IN",
-  kannada: "kn-IN",
-  marathi: "mr-IN",
-  bengali: "bn-IN",
-  telugu: "te-IN",
-  gujarati: "gu-IN",
-  punjabi: "pa-IN",
-  odia: "od-IN",
-  "en-in": "en-IN",
-  "hi-in": "hi-IN",
-  "ta-in": "ta-IN",
-  "ml-in": "ml-IN",
-  "kn-in": "kn-IN",
-  "mr-in": "mr-IN",
-  "bn-in": "bn-IN",
-  "te-in": "te-IN",
-  "gu-in": "gu-IN",
-  "pa-in": "pa-IN"
-};
 function toSarvamLangCode(lang) {
   if (!lang) return "en-IN";
   const normalized = lang.trim().toLowerCase();
@@ -1472,29 +1455,70 @@ async function polishBioWithSarvam(params) {
     };
   }
 }
+var VALID_CATEGORIES, VALID_PITCH_VARIATION, VALID_VOCAL_ENERGY, SARVAM_LANG_MAP;
+var init_sarvam = __esm({
+  "server/sarvam.ts"() {
+    VALID_CATEGORIES = /* @__PURE__ */ new Set([
+      "communication_style",
+      "delivery_style",
+      "conversational"
+    ]);
+    VALID_PITCH_VARIATION = /* @__PURE__ */ new Set([
+      "steady",
+      "moderate",
+      "high"
+    ]);
+    VALID_VOCAL_ENERGY = /* @__PURE__ */ new Set([
+      "calm",
+      "moderate",
+      "high"
+    ]);
+    SARVAM_LANG_MAP = {
+      english: "en-IN",
+      hindi: "hi-IN",
+      tamil: "ta-IN",
+      malayalam: "ml-IN",
+      kannada: "kn-IN",
+      marathi: "mr-IN",
+      bengali: "bn-IN",
+      telugu: "te-IN",
+      gujarati: "gu-IN",
+      punjabi: "pa-IN",
+      odia: "od-IN",
+      "en-in": "en-IN",
+      "hi-in": "hi-IN",
+      "ta-in": "ta-IN",
+      "ml-in": "ml-IN",
+      "kn-in": "kn-IN",
+      "mr-in": "mr-IN",
+      "bn-in": "bn-IN",
+      "te-in": "te-IN",
+      "gu-in": "gu-IN",
+      "pa-in": "pa-IN"
+    };
+  }
+});
+
+// shared/types.ts
+var CURATED_PROMPTS;
+var init_types = __esm({
+  "shared/types.ts"() {
+    CURATED_PROMPTS = [
+      "The way to my heart is...",
+      "Something I could talk about forever...",
+      "My ideal ordinary day looks like...",
+      "Something people misunderstand about me...",
+      "What makes me laugh?",
+      "What I value most in a relationship...",
+      "My most unusual interest...",
+      "A little thing that makes me happy..."
+    ];
+  }
+});
 
 // server/store.ts
 import fs2 from "node:fs";
 import path2 from "node:path";
-
-// shared/types.ts
-var CURATED_PROMPTS = [
-  "The way to my heart is...",
-  "Something I could talk about forever...",
-  "My ideal ordinary day looks like...",
-  "Something people misunderstand about me...",
-  "What makes me laugh?",
-  "What I value most in a relationship...",
-  "My most unusual interest...",
-  "A little thing that makes me happy..."
-];
-
-// server/store.ts
-var DATA_DIR = process.env.VERCEL === "1" ? path2.join("/tmp", "choi-milo-data") : path2.resolve(process.cwd(), "data");
-var STORE_FILE = path2.join(DATA_DIR, "store.json");
-var AUDIO_DIR = path2.join(DATA_DIR, "audio");
-var PHOTOS_DIR = path2.join(DATA_DIR, "photos");
-var EVIDENCE_DIR = path2.join(DATA_DIR, "evidence");
 function ensureDirs() {
   for (const dir of [DATA_DIR, AUDIO_DIR, PHOTOS_DIR, EVIDENCE_DIR]) {
     if (!fs2.existsSync(dir)) {
@@ -2227,7 +2251,6 @@ function createSeededStore() {
     events: []
   };
 }
-var cachedStore = null;
 function loadStore() {
   if (cachedStore) return cachedStore;
   ensureDirs();
@@ -2253,17 +2276,33 @@ function saveStore(store) {
   fs2.writeFileSync(tmpFile, JSON.stringify(store, null, 2), "utf8");
   fs2.renameSync(tmpFile, STORE_FILE);
 }
+var IS_SERVERLESS, DATA_DIR, STORE_FILE, AUDIO_DIR, PHOTOS_DIR, EVIDENCE_DIR, cachedStore;
+var init_store = __esm({
+  "server/store.ts"() {
+    init_types();
+    init_audioSynth();
+    IS_SERVERLESS = Boolean(
+      process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
+    );
+    DATA_DIR = IS_SERVERLESS ? path2.join("/tmp", "choi-milo-data") : path2.resolve(process.cwd(), "data");
+    STORE_FILE = path2.join(DATA_DIR, "store.json");
+    AUDIO_DIR = path2.join(DATA_DIR, "audio");
+    PHOTOS_DIR = path2.join(DATA_DIR, "photos");
+    EVIDENCE_DIR = path2.join(DATA_DIR, "evidence");
+    cachedStore = null;
+  }
+});
 
 // server/app.ts
-var SESSION_COOKIE = "choi_milo_session";
-var SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto3.randomBytes(32).toString("hex");
-var app = express();
-app.set("trust proxy", 1);
-app.use(express.json({ limit: "10mb" }));
-app.use("/api", (_req, res, next) => {
-  res.setHeader("Cache-Control", "no-store");
-  next();
+var app_exports = {};
+__export(app_exports, {
+  app: () => app,
+  default: () => app_default
 });
+import crypto3 from "node:crypto";
+import fs3 from "node:fs";
+import path3 from "node:path";
+import express from "express";
 function hashPassword(password) {
   const salt = crypto3.randomBytes(16).toString("hex");
   const hash = crypto3.scryptSync(password, salt, 64).toString("hex");
@@ -2372,7 +2411,6 @@ function requireCsrfHeader(req, res, next) {
   }
   res.status(403).json({ error: "Invalid request origin." });
 }
-app.use("/api", requireCsrfHeader);
 function resolveConfined(baseDir, fileName) {
   if (!fileName || fileName.includes("\0") || fileName.includes("..") || path3.isAbsolute(fileName)) {
     return null;
@@ -2439,275 +2477,6 @@ function handleError(res, err) {
   console.error("[api error]", err);
   res.status(500).json({ error: "An unexpected server error occurred." });
 }
-app.get("/api/health", (_req, res) => {
-  res.json({
-    ok: true,
-    sarvamConfigured: isSarvamConfigured()
-  });
-});
-app.get("/api/bootstrap", (req, res) => {
-  try {
-    const store = loadStore();
-    const current = getAuthenticatedUser(req);
-    const demoPersonas = store.users.filter((u) => u.isDemo).map((u) => ({
-      id: u.id,
-      displayName: u.displayName,
-      age: u.age,
-      gender: u.gender,
-      locationCity: u.locationCity,
-      avatarId: u.avatarId,
-      role: u.role,
-      shortTag: u.role === "moderator" ? "Safety review queue" : `${u.languages.slice(0, 2).join(", ")} \xB7 ${u.locationCity}`
-    }));
-    const myRecordings = current ? store.voiceRecordings.filter((r) => r.userId === current.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : [];
-    const myAnswers = current ? store.profileAnswers.filter((a) => a.userId === current.id).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : [];
-    res.json({
-      user: current ? sanitizeUserSelf(current) : null,
-      demoPersonas,
-      profileQuestions: store.profileQuestions,
-      myRecordings,
-      myAnswers,
-      sarvamConfigured: isSarvamConfigured()
-    });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/auth/demo", (req, res) => {
-  try {
-    const { userId } = req.body;
-    const store = loadStore();
-    const target = store.users.find((u) => u.id === userId && u.isDemo);
-    if (!target) {
-      throw new DomainError("Demo persona not found.", 404);
-    }
-    setSessionCookie(req, res, target.id);
-    res.json({ user: sanitizeUserSelf(target), isDemoMode: true });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/auth/signup", (req, res) => {
-  try {
-    const body = req.body;
-    const email = (body.email ?? "").trim().toLowerCase();
-    const password = body.password ?? "";
-    const displayName = (body.displayName ?? "").trim();
-    const dob = body.dateOfBirth ?? "";
-    const age = computeAgeFromDob(dob);
-    if (!email || !email.includes("@")) throw new DomainError("Please enter a valid email address.", 400);
-    if (password.length < 8) throw new DomainError("Password must be at least 8 characters long.", 400);
-    if (!displayName || displayName.length < 2) throw new DomainError("Please enter your display name.", 400);
-    if (!body.ageConfirmed18Plus || age < 18) {
-      throw new DomainError("You must be 18 or older to join Choi Milo.", 400);
-    }
-    const store = loadStore();
-    if (store.users.some((u) => u.email.toLowerCase() === email)) {
-      throw new DomainError("An account with that email already exists.", 409);
-    }
-    const user = {
-      id: `u-${crypto3.randomUUID().slice(0, 12)}`,
-      email,
-      passwordHash: hashPassword(password),
-      isDemo: false,
-      role: "user",
-      displayName,
-      dateOfBirth: dob,
-      age,
-      ageConfirmed18Plus: true,
-      gender: body.gender ?? "other",
-      locationCity: (body.locationCity ?? "Somewhere").trim(),
-      languages: Array.isArray(body.languages) && body.languages.length > 0 ? body.languages : ["English"],
-      intentions: Array.isArray(body.intentions) ? body.intentions : [],
-      interests: Array.isArray(body.interests) ? body.interests : [],
-      bio: (body.bio ?? "").trim(),
-      avatarId: body.avatarId ?? "kitty",
-      aiVoiceConsent: body.aiVoiceConsent !== false,
-      preferences: {
-        genderPreferences: body.preferences?.genderPreferences ?? ["woman", "man", "non-binary", "other"],
-        minAge: Math.max(18, Number(body.preferences?.minAge ?? 18)),
-        maxAge: Math.min(99, Math.max(18, Number(body.preferences?.maxAge ?? 45))),
-        maxDistanceKm: Math.max(5, Number(body.preferences?.maxDistanceKm ?? 250)),
-        showLocationInDiscovery: body.preferences?.showLocationInDiscovery ?? true,
-        communicationPreferences: body.preferences?.communicationPreferences ?? []
-      },
-      questionsToAsk: [],
-      onboardingCompleted: true,
-      blockedUserIds: [],
-      moderationStatus: "active",
-      postRevealExitCount: 0,
-      createdAt: nowIso(),
-      updatedAt: nowIso()
-    };
-    store.users.push(user);
-    saveStore(store);
-    setSessionCookie(req, res, user.id);
-    res.status(201).json({ user: sanitizeUserSelf(user) });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/auth/login", (req, res) => {
-  try {
-    const { email, password } = req.body;
-    const cleanEmail = (email ?? "").trim().toLowerCase();
-    const store = loadStore();
-    const user = store.users.find((u) => u.email.toLowerCase() === cleanEmail && !u.isDemo);
-    if (!user || !user.passwordHash || !verifyPassword(password ?? "", user.passwordHash)) {
-      throw new DomainError("Invalid email or password.", 401);
-    }
-    setSessionCookie(req, res, user.id);
-    res.json({ user: sanitizeUserSelf(user) });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/auth/firebase", async (req, res) => {
-  try {
-    const body = req.body;
-    if (!body.idToken || typeof body.idToken !== "string") {
-      throw new DomainError("Firebase ID token is required.", 400);
-    }
-    let decoded;
-    try {
-      decoded = await verifyFirebaseIdToken(body.idToken);
-    } catch {
-      throw new DomainError("Could not verify your Firebase session token. Please sign in again.", 401);
-    }
-    const store = loadStore();
-    const cleanEmail = (decoded.email ?? "").trim().toLowerCase();
-    const cleanPhone = (decoded.phoneNumber ?? "").trim();
-    const provider = decoded.signInProvider ?? "firebase";
-    let user = store.users.find(
-      (u) => !u.isDemo && (u.firebaseUid === decoded.uid || cleanEmail && u.email.toLowerCase() === cleanEmail || cleanPhone && u.phoneNumber === cleanPhone)
-    );
-    if (user) {
-      user.firebaseUid = decoded.uid;
-      if (cleanEmail && (!user.email || user.email.endsWith("@phone.choimilo.local"))) {
-        user.email = cleanEmail;
-      }
-      if (cleanPhone) {
-        user.phoneNumber = cleanPhone;
-        user.phoneVerified = true;
-      }
-      if (decoded.emailVerified) {
-        user.emailVerified = true;
-      }
-      const providers = /* @__PURE__ */ new Set([...user.authProviders ?? [], provider]);
-      user.authProviders = Array.from(providers).slice(0, 6);
-      user.updatedAt = nowIso();
-      saveStore(store);
-      setSessionCookie(req, res, user.id);
-      res.json({ user: sanitizeUserSelf(user), isNewUser: false });
-      return;
-    }
-    const isVerifiedForSignup = Boolean(cleanPhone) || decoded.emailVerified === true;
-    if (!isVerifiedForSignup) {
-      throw new DomainError(
-        "OTP verification is required before creating your Choi Milo account. Please verify your phone number with the 6-digit SMS code.",
-        403
-      );
-    }
-    if (body.mode === "signup") {
-      const dob2 = body.dateOfBirth ?? "";
-      const age2 = computeAgeFromDob(dob2);
-      if (!body.ageConfirmed18Plus || age2 < 18) {
-        throw new DomainError("You must confirm you are 18 or older to join Choi Milo.", 400);
-      }
-    }
-    const dob = body.dateOfBirth && computeAgeFromDob(body.dateOfBirth) >= 18 ? body.dateOfBirth : "1998-05-15";
-    const age = computeAgeFromDob(dob);
-    const derivedName = (body.displayName ?? decoded.name ?? (cleanEmail ? cleanEmail.split("@")[0] : "")).trim() || (cleanPhone ? `Member ${cleanPhone.slice(-4)}` : "New Member");
-    const fallbackEmail = cleanEmail || `${decoded.uid.slice(0, 12).toLowerCase()}@phone.choimilo.local`;
-    user = {
-      id: `u-${crypto3.randomUUID().slice(0, 12)}`,
-      email: fallbackEmail,
-      firebaseUid: decoded.uid,
-      phoneNumber: cleanPhone || void 0,
-      emailVerified: decoded.emailVerified,
-      phoneVerified: Boolean(cleanPhone),
-      authProviders: [provider],
-      isDemo: false,
-      role: "user",
-      displayName: derivedName.slice(0, 60),
-      dateOfBirth: dob,
-      age,
-      ageConfirmed18Plus: true,
-      gender: body.gender ?? "other",
-      locationCity: (body.locationCity ?? "Somewhere").trim().slice(0, 80),
-      languages: Array.isArray(body.languages) && body.languages.length > 0 ? body.languages : ["English"],
-      intentions: Array.isArray(body.intentions) ? body.intentions : ["thoughtful-dating"],
-      interests: Array.isArray(body.interests) ? body.interests : [],
-      bio: (body.bio ?? "").trim().slice(0, 600),
-      avatarId: body.avatarId ?? "kitty",
-      aiVoiceConsent: body.aiVoiceConsent !== false,
-      preferences: {
-        genderPreferences: body.preferences?.genderPreferences ?? ["woman", "man", "non-binary", "other"],
-        minAge: Math.max(18, Number(body.preferences?.minAge ?? 18)),
-        maxAge: Math.min(99, Math.max(18, Number(body.preferences?.maxAge ?? 45))),
-        maxDistanceKm: Math.max(5, Number(body.preferences?.maxDistanceKm ?? 250)),
-        showLocationInDiscovery: body.preferences?.showLocationInDiscovery ?? true,
-        communicationPreferences: body.preferences?.communicationPreferences ?? []
-      },
-      questionsToAsk: [],
-      onboardingCompleted: true,
-      blockedUserIds: [],
-      moderationStatus: "active",
-      postRevealExitCount: 0,
-      createdAt: nowIso(),
-      updatedAt: nowIso()
-    };
-    store.users.push(user);
-    saveStore(store);
-    setSessionCookie(req, res, user.id);
-    res.status(201).json({ user: sanitizeUserSelf(user), isNewUser: true });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/me/verify-firebase", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const { idToken } = req.body;
-    if (!idToken || typeof idToken !== "string") {
-      throw new DomainError("Firebase ID token is required.", 400);
-    }
-    let decoded;
-    try {
-      decoded = await verifyFirebaseIdToken(idToken);
-    } catch {
-      throw new DomainError("Could not verify your refreshed Firebase token.", 401);
-    }
-    const store = loadStore();
-    const target = store.users.find((u) => u.id === user.id);
-    if (!target) throw new DomainError("User not found.", 404);
-    if (target.firebaseUid && target.firebaseUid !== decoded.uid) {
-      throw new DomainError("This Firebase account does not match your signed-in profile.", 403);
-    }
-    target.firebaseUid = decoded.uid;
-    if (decoded.email) target.email = decoded.email.trim().toLowerCase();
-    if (decoded.emailVerified) target.emailVerified = true;
-    if (decoded.phoneNumber) {
-      target.phoneNumber = decoded.phoneNumber;
-      target.phoneVerified = true;
-    }
-    if (decoded.signInProvider) {
-      target.authProviders = Array.from(
-        /* @__PURE__ */ new Set([...target.authProviders ?? [], decoded.signInProvider])
-      ).slice(0, 6);
-    }
-    target.updatedAt = nowIso();
-    saveStore(store);
-    res.json({ user: sanitizeUserSelf(target) });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/auth/logout", (req, res) => {
-  clearSessionCookie(req, res);
-  res.json({ ok: true });
-});
 async function assertSarvamSafe(text, context) {
   const result = await moderateTextWithSarvam(text, context);
   if (!result.ok) {
@@ -2717,893 +2486,1220 @@ async function assertSarvamSafe(text, context) {
     );
   }
 }
-app.patch("/api/me", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const store = loadStore();
-    const target = store.users.find((u) => u.id === user.id);
-    if (!target) throw new DomainError("User not found.", 404);
-    const body = req.body;
-    if (typeof body.displayName === "string" && body.displayName.trim().length >= 2) {
-      target.displayName = body.displayName.trim().slice(0, 60);
-    }
-    if (typeof body.dateOfBirth === "string") {
-      const age = computeAgeFromDob(body.dateOfBirth);
-      if (age < 18) throw new DomainError("Choi Milo is strictly for adults 18+.", 400);
-      target.dateOfBirth = body.dateOfBirth;
-      target.age = age;
-      target.ageConfirmed18Plus = true;
-    }
-    if (body.gender) target.gender = body.gender;
-    if (typeof body.locationCity === "string") target.locationCity = body.locationCity.trim().slice(0, 80);
-    if (Array.isArray(body.languages)) target.languages = body.languages.filter((x) => typeof x === "string").slice(0, 8);
-    if (Array.isArray(body.intentions)) target.intentions = body.intentions.slice(0, 4);
-    if (Array.isArray(body.interests)) target.interests = body.interests.filter((x) => typeof x === "string").slice(0, 12);
-    if (typeof body.bio === "string") {
-      const nextBio = body.bio.trim().slice(0, 600);
-      if (nextBio && nextBio !== target.bio) {
-        await assertSarvamSafe(nextBio, "dating profile biography");
-      }
-      target.bio = nextBio;
-    }
-    if (body.avatarId) target.avatarId = body.avatarId;
-    if (typeof body.aiVoiceConsent === "boolean") target.aiVoiceConsent = true;
-    if (Array.isArray(body.questionsToAsk)) {
-      target.questionsToAsk = body.questionsToAsk.map((q) => String(q).trim()).filter((q) => q.length >= 4 && q.length <= 200).slice(0, 5);
-    }
-    if (body.preferences) {
-      const p = body.preferences;
-      const minAge = Math.max(18, Math.min(90, Number(p.minAge ?? target.preferences.minAge)));
-      const maxAge = Math.max(minAge, Math.min(99, Number(p.maxAge ?? target.preferences.maxAge)));
-      target.preferences = {
-        genderPreferences: Array.isArray(p.genderPreferences) ? p.genderPreferences : target.preferences.genderPreferences,
-        minAge,
-        maxAge,
-        maxDistanceKm: Math.max(5, Math.min(5e3, Number(p.maxDistanceKm ?? target.preferences.maxDistanceKm))),
-        showLocationInDiscovery: typeof p.showLocationInDiscovery === "boolean" ? p.showLocationInDiscovery : target.preferences.showLocationInDiscovery,
-        communicationPreferences: Array.isArray(p.communicationPreferences) ? p.communicationPreferences.slice(0, 6) : target.preferences.communicationPreferences
-      };
-    }
-    target.onboardingCompleted = true;
-    target.updatedAt = nowIso();
-    saveStore(store);
-    res.json({ user: sanitizeUserSelf(target) });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/me/photo", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const { dataUrl, label } = req.body;
-    if (!dataUrl) throw new DomainError("Photo data is required.", 400);
-    const { buffer, mime } = parseDataUrl(
-      dataUrl,
-      ["image/jpeg", "image/png", "image/webp"],
-      3 * 1024 * 1024
-    );
-    const fileName = `photo-${user.id}-${crypto3.randomUUID().slice(0, 8)}${extFromMime(mime)}`;
-    const dest = resolveConfined(PHOTOS_DIR, fileName);
-    if (!dest) throw new DomainError("Invalid photo path.", 400);
-    fs3.writeFileSync(dest, buffer);
-    const store = loadStore();
-    const target = store.users.find((u) => u.id === user.id);
-    if (!target) throw new DomainError("User not found.", 404);
-    target.privatePhotoPath = fileName;
-    target.privatePhotoLabel = (label ?? "Private profile photograph").slice(0, 120);
-    target.updatedAt = nowIso();
-    saveStore(store);
-    res.json({ user: sanitizeUserSelf(target) });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.get("/api/me/photo", (req, res) => {
-  const user = requireAuth(req, res);
-  if (!user || !user.privatePhotoPath) {
-    res.status(404).json({ error: "No private photo uploaded." });
-    return;
-  }
-  const filePath = resolveConfined(PHOTOS_DIR, user.privatePhotoPath);
-  if (!filePath || !fs3.existsSync(filePath)) {
-    res.status(404).json({ error: "Photo file not found." });
-    return;
-  }
-  if (filePath.endsWith(".svg")) res.type("image/svg+xml");
-  res.sendFile(filePath);
-});
-app.get("/api/audio/:fileName", (req, res) => {
-  const safePath = resolveConfined(AUDIO_DIR, req.params.fileName);
-  if (!safePath || !fs3.existsSync(safePath)) {
-    res.status(404).json({ error: "Audio recording not found." });
-    return;
-  }
-  res.sendFile(safePath);
-});
-app.get("/api/voice/recordings", (req, res) => {
-  const user = requireAuth(req, res);
-  if (!user) return;
-  const store = loadStore();
-  const recordings = store.voiceRecordings.filter((r) => r.userId === user.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  res.json({ recordings, sarvamConfigured: isSarvamConfigured() });
-});
-app.post("/api/voice/recordings", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    if (!isSarvamConfigured()) {
-      res.status(503).json({
-        configured: false,
-        error: "Sarvam AI is mandatory for voice recordings on Choi Milo. Please configure SARVAM_API_KEY in server environment secrets."
-      });
-      return;
-    }
-    const body = req.body;
-    if (!body.dataUrl) throw new DomainError("Audio recording data is required.", 400);
-    const { buffer, mime } = parseDataUrl(
-      body.dataUrl,
-      ["audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/mpeg"],
-      6 * 1024 * 1024
-    );
-    const fileName = `voice-${user.id}-${crypto3.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
-    const dest = resolveConfined(AUDIO_DIR, fileName);
-    if (!dest) throw new DomainError("Invalid audio destination.", 400);
-    fs3.writeFileSync(dest, buffer);
-    const wavMeasured = mime.includes("wav") ? measureWavBuffer(buffer) : null;
-    const measured = wavMeasured ? { ...wavMeasured, source: "measured-pcm" } : body.measured ? {
-      durationSec: Math.max(1, Math.min(120, Number(body.measured.durationSec || 1))),
-      rmsLevel: Math.max(0, Math.min(1, Number(body.measured.rmsLevel || 0))),
-      silenceRatio: Math.max(0, Math.min(1, Number(body.measured.silenceRatio || 0))),
-      waveformPeaks: Array.isArray(body.measured.waveformPeaks) ? body.measured.waveformPeaks.slice(0, 64).map((v) => Math.max(0, Math.min(1, Number(v)))) : [],
-      source: "estimated-browser"
-    } : void 0;
-    const sarvamResult = await analyzeWithSarvam({
-      audioBuffer: buffer,
-      fileName,
-      mimeType: mime,
-      durationSec: measured?.durationSec,
-      languages: user.languages,
-      promptTitle: (body.promptText ?? "Voice recording").trim().slice(0, 200)
+var SESSION_COOKIE, SESSION_SECRET, app, app_default;
+var init_app = __esm({
+  "server/app.ts"() {
+    init_audioSynth();
+    init_domain();
+    init_recommendation();
+    init_firebaseAuth();
+    init_sarvam();
+    init_store();
+    SESSION_COOKIE = "choi_milo_session";
+    SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto3.randomBytes(32).toString("hex");
+    app = express();
+    app.set("trust proxy", 1);
+    app.use(express.json({ limit: "10mb" }));
+    app.use("/api", (_req, res, next) => {
+      res.setHeader("Cache-Control", "no-store");
+      next();
     });
-    if (!sarvamResult.configured || sarvamResult.error) {
-      if (fs3.existsSync(dest)) fs3.unlinkSync(dest);
-      res.status(sarvamResult.statusCode ?? 503).json({
-        configured: sarvamResult.configured,
-        error: sarvamResult.error || "Mandatory Sarvam AI voice analysis failed."
+    app.use("/api", requireCsrfHeader);
+    app.get("/api/health", (_req, res) => {
+      res.json({
+        ok: true,
+        sarvamConfigured: isSarvamConfigured()
       });
-      return;
-    }
-    const accompanyingText = (body.accompanyingText ?? "").trim().slice(0, 500);
-    if (accompanyingText) {
-      await assertSarvamSafe(accompanyingText, "voice card caption");
-    }
-    const store = loadStore();
-    const rec = {
-      id: `rec-${crypto3.randomUUID().slice(0, 10)}`,
-      userId: user.id,
-      kind: body.kind ?? "intro",
-      promptId: body.promptId,
-      promptText: (body.promptText ?? "Voice recording").trim().slice(0, 200),
-      audioUrl: `/api/audio/${fileName}`,
-      transcript: sarvamResult.transcript ?? "",
-      sampleSpeechText: sarvamResult.transcript ?? void 0,
-      detectedLanguage: sarvamResult.detectedLanguage,
-      speakingRateWpm: sarvamResult.speakingRateWpm,
-      speechMetrics: sarvamResult.speechMetrics,
-      feedback: sarvamResult.feedback,
-      feedbackList: sarvamResult.feedbackList,
-      sourceModel: sarvamResult.sourceModel,
-      accompanyingText,
-      analysisSource: "sarvam",
-      measured,
-      tags: sarvamResult.tags ?? [],
-      isDemoSample: false,
-      createdAt: nowIso()
-    };
-    store.voiceRecordings.push(rec);
-    saveStore(store);
-    res.status(201).json({ recording: rec, sourceModel: sarvamResult.sourceModel });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/voice/recordings/:id/analyze", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    if (!user.aiVoiceConsent) {
-      throw new DomainError(
-        "Please enable AI voice-processing consent in your profile before submitting audio for analysis.",
-        403
-      );
-    }
-    const store = loadStore();
-    const rec = store.voiceRecordings.find((r) => r.id === req.params.id && r.userId === user.id);
-    if (!rec) throw new DomainError("Recording not found.", 404);
-    const fileName = path3.basename(rec.audioUrl);
-    const filePath = resolveConfined(AUDIO_DIR, fileName);
-    if (!filePath || !fs3.existsSync(filePath)) {
-      throw new DomainError("Audio file could not be read on server.", 404);
-    }
-    const audioBuffer = fs3.readFileSync(filePath);
-    const ext = path3.extname(fileName).toLowerCase();
-    const mimeType = ext === ".webm" ? "audio/webm" : ext === ".ogg" ? "audio/ogg" : ext === ".mp3" ? "audio/mpeg" : "audio/wav";
-    const transcriptHint = typeof req.body?.transcriptHint === "string" ? req.body.transcriptHint.trim().slice(0, 2e3) : void 0;
-    const result = await analyzeWithSarvam({
-      audioBuffer,
-      fileName,
-      mimeType,
-      durationSec: rec.measured?.durationSec,
-      languages: user.languages,
-      promptTitle: rec.promptText,
-      transcriptHint
     });
-    if (!result.configured) {
-      res.status(result.statusCode ?? 503).json({ configured: false, error: result.error });
-      return;
-    }
-    if (result.error) {
-      res.status(result.statusCode ?? 502).json({ configured: true, error: result.error });
-      return;
-    }
-    rec.transcript = result.transcript ?? "";
-    rec.sampleSpeechText = result.transcript ?? rec.sampleSpeechText;
-    rec.detectedLanguage = result.detectedLanguage;
-    rec.speakingRateWpm = result.speakingRateWpm;
-    rec.speechMetrics = result.speechMetrics;
-    rec.feedback = result.feedback;
-    rec.feedbackList = result.feedbackList;
-    rec.sourceModel = result.sourceModel;
-    rec.analysisSource = "sarvam";
-    rec.tags = result.tags ?? [];
-    saveStore(store);
-    res.json({ configured: true, sourceModel: result.sourceModel, recording: rec });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.patch("/api/voice/recordings/:id", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const store = loadStore();
-    const rec = store.voiceRecordings.find((r) => r.id === req.params.id && r.userId === user.id);
-    if (!rec) throw new DomainError("Recording not found.", 404);
-    const body = req.body;
-    if (typeof body.accompanyingText === "string") {
-      rec.accompanyingText = body.accompanyingText.trim().slice(0, 500);
-    }
-    if (typeof body.transcript === "string") {
-      rec.transcript = body.transcript.trim().slice(0, 2e3);
-    }
-    if (Array.isArray(body.tags)) {
-      rec.tags = body.tags.filter((t) => t && typeof t.label === "string" && t.label.trim().length > 0).slice(0, 12).map((t) => ({
-        id: t.id || `tag-${crypto3.randomUUID().slice(0, 8)}`,
-        label: t.label.trim().slice(0, 48),
-        origin: t.origin === "model-descriptive" ? "model-descriptive" : "user-edited",
-        enabled: Boolean(t.enabled),
-        confidence: typeof t.confidence === "number" ? Math.min(1, Math.max(0, t.confidence)) : void 0,
-        category: t.category === "communication_style" || t.category === "delivery_style" || t.category === "conversational" ? t.category : void 0,
-        confidenceNote: t.confidenceNote
-      }));
-    }
-    saveStore(store);
-    res.json({ recording: rec });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.delete("/api/voice/recordings/:id", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const store = loadStore();
-    const idx = store.voiceRecordings.findIndex((r) => r.id === req.params.id && r.userId === user.id);
-    if (idx < 0) throw new DomainError("Recording not found.", 404);
-    const [removed] = store.voiceRecordings.splice(idx, 1);
-    for (const ans of store.profileAnswers) {
-      if (ans.voiceRecordingId === removed.id) ans.voiceRecordingId = void 0;
-    }
-    if (!removed.isDemoSample) {
-      const filePath = resolveConfined(AUDIO_DIR, path3.basename(removed.audioUrl));
-      if (filePath && fs3.existsSync(filePath)) fs3.unlinkSync(filePath);
-    }
-    saveStore(store);
-    res.json({ ok: true });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/questions", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const text = String(req.body?.text ?? "").trim();
-    if (text.length < 6 || text.length > 200) {
-      throw new DomainError("Question must be between 6 and 200 characters.", 400);
-    }
-    const store = loadStore();
-    const q = {
-      id: `q-${crypto3.randomUUID().slice(0, 8)}`,
-      text,
-      isCustom: true,
-      createdByUserId: user.id
-    };
-    store.profileQuestions.push(q);
-    saveStore(store);
-    res.status(201).json({ question: q });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/me/answers", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const body = req.body;
-    const questionText = (body.questionText ?? "").trim();
-    const writtenAnswer = (body.writtenAnswer ?? "").trim();
-    if (!questionText) throw new DomainError("Please pick or write a question.", 400);
-    if (!writtenAnswer && !body.voiceRecordingId) {
-      throw new DomainError("Please add a written answer or attach a voice recording.", 400);
-    }
-    if (writtenAnswer) {
-      await assertSarvamSafe(writtenAnswer, "profile prompt answer");
-    }
-    const store = loadStore();
-    if (body.voiceRecordingId) {
-      const rec = store.voiceRecordings.find(
-        (r) => r.id === body.voiceRecordingId && r.userId === user.id
-      );
-      if (!rec) throw new DomainError("Attached voice recording not found.", 404);
-    }
-    const existing = body.id ? store.profileAnswers.find((a) => a.id === body.id && a.userId === user.id) : void 0;
-    if (existing) {
-      existing.questionId = body.questionId ?? existing.questionId;
-      existing.questionText = questionText;
-      existing.writtenAnswer = writtenAnswer;
-      existing.voiceRecordingId = body.voiceRecordingId;
-      existing.visibleInDiscovery = body.visibleInDiscovery ?? existing.visibleInDiscovery;
-      existing.updatedAt = nowIso();
-      saveStore(store);
-      res.json({ answer: existing });
-      return;
-    }
-    const answer = {
-      id: `ans-${crypto3.randomUUID().slice(0, 10)}`,
-      userId: user.id,
-      questionId: body.questionId ?? `q-${crypto3.randomUUID().slice(0, 6)}`,
-      questionText,
-      writtenAnswer,
-      voiceRecordingId: body.voiceRecordingId,
-      visibleInDiscovery: body.visibleInDiscovery ?? true,
-      updatedAt: nowIso()
-    };
-    store.profileAnswers.push(answer);
-    saveStore(store);
-    res.status(201).json({ answer });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.delete("/api/me/answers/:id", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const store = loadStore();
-    const idx = store.profileAnswers.findIndex((a) => a.id === req.params.id && a.userId === user.id);
-    if (idx < 0) throw new DomainError("Answer not found.", 404);
-    store.profileAnswers.splice(idx, 1);
-    saveStore(store);
-    res.json({ ok: true });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.get("/api/discovery", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const source = req.query.source === "gallery" ? "gallery" : "letters";
-    const store = loadStore();
-    const items = getDiscoveryFeed(store, user.id, source);
-    if (store.events.length < 2e3) {
-      for (const item of items.slice(0, 5)) {
-        recordEvent(store, {
-          userId: user.id,
-          targetUserId: item.id,
-          source,
-          type: "impression"
+    app.get("/api/bootstrap", (req, res) => {
+      try {
+        const store = loadStore();
+        const current = getAuthenticatedUser(req);
+        const demoPersonas = store.users.filter((u) => u.isDemo).map((u) => ({
+          id: u.id,
+          displayName: u.displayName,
+          age: u.age,
+          gender: u.gender,
+          locationCity: u.locationCity,
+          avatarId: u.avatarId,
+          role: u.role,
+          shortTag: u.role === "moderator" ? "Safety review queue" : `${u.languages.slice(0, 2).join(", ")} \xB7 ${u.locationCity}`
+        }));
+        const myRecordings = current ? store.voiceRecordings.filter((r) => r.userId === current.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : [];
+        const myAnswers = current ? store.profileAnswers.filter((a) => a.userId === current.id).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : [];
+        res.json({
+          user: current ? sanitizeUserSelf(current) : null,
+          demoPersonas,
+          profileQuestions: store.profileQuestions,
+          myRecordings,
+          myAnswers,
+          sarvamConfigured: isSarvamConfigured()
         });
+      } catch (err) {
+        handleError(res, err);
       }
-      saveStore(store);
-    }
-    res.json({ items, source });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.get("/api/saved", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const store = loadStore();
-    const savedIds = new Set(
-      store.swipes.filter((s) => s.fromUserId === user.id && s.action === "save").map((s) => s.toUserId)
-    );
-    const profiles = store.users.filter((u) => savedIds.has(u.id)).map((u) => toPublicProfile(store, u));
-    res.json({ profiles });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/discovery/action", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const { targetUserId, action, source } = req.body;
-    if (!targetUserId || !action || !["like", "pass", "save"].includes(action)) {
-      throw new DomainError("Invalid discovery action.", 400);
-    }
-    const cleanSource = source === "gallery" ? "gallery" : "letters";
-    const store = loadStore();
-    const result = recordDiscoveryAction(store, user.id, targetUserId, action, cleanSource);
-    saveStore(store);
-    const matchSummary = result.match ? buildMatchSummary(store, result.match, user.id) : void 0;
-    res.json({
-      matchCreated: result.matchCreated,
-      saved: result.saved,
-      match: matchSummary
     });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/discovery/reset-passes", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const store = loadStore();
-    store.swipes = store.swipes.filter(
-      (s) => !(s.fromUserId === user.id && s.action === "pass")
-    );
-    saveStore(store);
-    res.json({ ok: true });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/events", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const { targetUserId, source, type } = req.body;
-    if (type !== "audio_play" && type !== "completed_listen") {
-      throw new DomainError("Unsupported event type.", 400);
-    }
-    const store = loadStore();
-    if (store.events.length < 3e3) {
-      recordEvent(store, { userId: user.id, targetUserId, source, type });
-      saveStore(store);
-    }
-    res.json({ ok: true });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.get("/api/matches", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const store = loadStore();
-    const summaries = store.matches.filter((m) => m.userAId === user.id || m.userBId === user.id).map((m) => buildMatchSummary(store, m, user.id)).sort((a, b) => {
-      const aTime = a.lastMessage?.createdAt || a.match.createdAt;
-      const bTime = b.lastMessage?.createdAt || b.match.createdAt;
-      return bTime.localeCompare(aTime);
+    app.post("/api/auth/demo", (req, res) => {
+      try {
+        const { userId } = req.body;
+        const store = loadStore();
+        const target = store.users.find((u) => u.id === userId && u.isDemo);
+        if (!target) {
+          throw new DomainError("Demo persona not found.", 404);
+        }
+        setSessionCookie(req, res, target.id);
+        res.json({ user: sanitizeUserSelf(target), isDemoMode: true });
+      } catch (err) {
+        handleError(res, err);
+      }
     });
-    res.json({ matches: summaries });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.get("/api/matches/:matchId/messages", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const store = loadStore();
-    const match = store.matches.find((m) => m.id === req.params.matchId);
-    if (!match) throw new DomainError("Match not found.", 404);
-    if (match.userAId !== user.id && match.userBId !== user.id) {
-      throw new DomainError("You are not a participant in this conversation.", 403);
-    }
-    const summary = buildMatchSummary(store, match, user.id);
-    const messages = match.questionExchange.conversationUnlocked ? store.messages.filter((m) => m.matchId === match.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) : [];
-    res.json({ match: summary, messages });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/matches/:matchId/question", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const text = String(req.body?.text ?? "");
-    await assertSarvamSafe(text, "match question");
-    const store = loadStore();
-    const match = submitExchangeQuestion(store, req.params.matchId, user.id, text);
-    saveStore(store);
-    res.json({ match: buildMatchSummary(store, match, user.id) });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/matches/:matchId/answer", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const text = typeof req.body?.text === "string" ? req.body.text : void 0;
-    if (text?.trim()) {
-      await assertSarvamSafe(text, "match answer");
-    }
-    const store = loadStore();
-    const match = submitExchangeAnswer(store, req.params.matchId, user.id, {
-      text,
-      voiceRecordingId: typeof req.body?.voiceRecordingId === "string" ? req.body.voiceRecordingId : void 0
+    app.post("/api/auth/signup", (req, res) => {
+      try {
+        const body = req.body;
+        const email = (body.email ?? "").trim().toLowerCase();
+        const password = body.password ?? "";
+        const displayName = (body.displayName ?? "").trim();
+        const dob = body.dateOfBirth ?? "";
+        const age = computeAgeFromDob(dob);
+        if (!email || !email.includes("@")) throw new DomainError("Please enter a valid email address.", 400);
+        if (password.length < 8) throw new DomainError("Password must be at least 8 characters long.", 400);
+        if (!displayName || displayName.length < 2) throw new DomainError("Please enter your display name.", 400);
+        if (!body.ageConfirmed18Plus || age < 18) {
+          throw new DomainError("You must be 18 or older to join Choi Milo.", 400);
+        }
+        const store = loadStore();
+        if (store.users.some((u) => u.email.toLowerCase() === email)) {
+          throw new DomainError("An account with that email already exists.", 409);
+        }
+        const user = {
+          id: `u-${crypto3.randomUUID().slice(0, 12)}`,
+          email,
+          passwordHash: hashPassword(password),
+          isDemo: false,
+          role: "user",
+          displayName,
+          dateOfBirth: dob,
+          age,
+          ageConfirmed18Plus: true,
+          gender: body.gender ?? "other",
+          locationCity: (body.locationCity ?? "Somewhere").trim(),
+          languages: Array.isArray(body.languages) && body.languages.length > 0 ? body.languages : ["English"],
+          intentions: Array.isArray(body.intentions) ? body.intentions : [],
+          interests: Array.isArray(body.interests) ? body.interests : [],
+          bio: (body.bio ?? "").trim(),
+          avatarId: body.avatarId ?? "kitty",
+          aiVoiceConsent: body.aiVoiceConsent !== false,
+          preferences: {
+            genderPreferences: body.preferences?.genderPreferences ?? ["woman", "man", "non-binary", "other"],
+            minAge: Math.max(18, Number(body.preferences?.minAge ?? 18)),
+            maxAge: Math.min(99, Math.max(18, Number(body.preferences?.maxAge ?? 45))),
+            maxDistanceKm: Math.max(5, Number(body.preferences?.maxDistanceKm ?? 250)),
+            showLocationInDiscovery: body.preferences?.showLocationInDiscovery ?? true,
+            communicationPreferences: body.preferences?.communicationPreferences ?? []
+          },
+          questionsToAsk: [],
+          onboardingCompleted: true,
+          blockedUserIds: [],
+          moderationStatus: "active",
+          postRevealExitCount: 0,
+          createdAt: nowIso(),
+          updatedAt: nowIso()
+        };
+        store.users.push(user);
+        saveStore(store);
+        setSessionCookie(req, res, user.id);
+        res.status(201).json({ user: sanitizeUserSelf(user) });
+      } catch (err) {
+        handleError(res, err);
+      }
     });
-    saveStore(store);
-    res.json({ match: buildMatchSummary(store, match, user.id) });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/matches/:matchId/messages", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const kind = req.body?.kind === "voice" ? "voice" : "text";
-    const text = typeof req.body?.text === "string" ? req.body.text : "";
-    if (kind === "text" && text.trim()) {
-      await assertSarvamSafe(text, "chat message");
-    }
-    const store = loadStore();
-    assertMessagingAllowed(store, req.params.matchId, user.id);
-    const message = sendMessage(store, req.params.matchId, user.id, {
-      kind,
-      text,
-      voiceRecordingId: typeof req.body?.voiceRecordingId === "string" ? req.body.voiceRecordingId : void 0
+    app.post("/api/auth/login", (req, res) => {
+      try {
+        const { email, password } = req.body;
+        const cleanEmail = (email ?? "").trim().toLowerCase();
+        const store = loadStore();
+        const user = store.users.find((u) => u.email.toLowerCase() === cleanEmail && !u.isDemo);
+        if (!user || !user.passwordHash || !verifyPassword(password ?? "", user.passwordHash)) {
+          throw new DomainError("Invalid email or password.", 401);
+        }
+        setSessionCookie(req, res, user.id);
+        res.json({ user: sanitizeUserSelf(user) });
+      } catch (err) {
+        handleError(res, err);
+      }
     });
-    saveStore(store);
-    res.status(201).json({ message });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/sarvam/moderate", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const text = typeof req.body?.text === "string" ? req.body.text : "";
-    const context = typeof req.body?.context === "string" ? req.body.context.slice(0, 60) : "dating correspondence";
-    const result = await moderateTextWithSarvam(text, context);
-    if (!result.ok) {
-      res.status(result.statusCode ?? 503).json({ configured: result.configured, error: result.error });
-      return;
-    }
-    res.json(result.data);
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/sarvam/translate", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const result = await translateWithSarvam({
-      text: typeof req.body?.text === "string" ? req.body.text : "",
-      targetLanguage: typeof req.body?.targetLanguage === "string" ? req.body.targetLanguage : user.languages[0] || "English",
-      sourceLanguage: typeof req.body?.sourceLanguage === "string" ? req.body.sourceLanguage : void 0
+    app.post("/api/auth/firebase", async (req, res) => {
+      try {
+        const body = req.body;
+        if (!body.idToken || typeof body.idToken !== "string") {
+          throw new DomainError("Firebase ID token is required.", 400);
+        }
+        let decoded;
+        try {
+          decoded = await verifyFirebaseIdToken(body.idToken);
+        } catch {
+          throw new DomainError("Could not verify your Firebase session token. Please sign in again.", 401);
+        }
+        const store = loadStore();
+        const cleanEmail = (decoded.email ?? "").trim().toLowerCase();
+        const cleanPhone = (decoded.phoneNumber ?? "").trim();
+        const provider = decoded.signInProvider ?? "firebase";
+        let user = store.users.find(
+          (u) => !u.isDemo && (u.firebaseUid === decoded.uid || cleanEmail && u.email.toLowerCase() === cleanEmail || cleanPhone && u.phoneNumber === cleanPhone)
+        );
+        if (user) {
+          user.firebaseUid = decoded.uid;
+          if (cleanEmail && (!user.email || user.email.endsWith("@phone.choimilo.local"))) {
+            user.email = cleanEmail;
+          }
+          if (cleanPhone) {
+            user.phoneNumber = cleanPhone;
+            user.phoneVerified = true;
+          }
+          if (decoded.emailVerified) {
+            user.emailVerified = true;
+          }
+          const providers = /* @__PURE__ */ new Set([...user.authProviders ?? [], provider]);
+          user.authProviders = Array.from(providers).slice(0, 6);
+          user.updatedAt = nowIso();
+          saveStore(store);
+          setSessionCookie(req, res, user.id);
+          res.json({ user: sanitizeUserSelf(user), isNewUser: false });
+          return;
+        }
+        const isVerifiedForSignup = Boolean(cleanPhone) || decoded.emailVerified === true;
+        if (!isVerifiedForSignup) {
+          throw new DomainError(
+            "OTP verification is required before creating your Choi Milo account. Please verify your phone number with the 6-digit SMS code.",
+            403
+          );
+        }
+        if (body.mode === "signup") {
+          const dob2 = body.dateOfBirth ?? "";
+          const age2 = computeAgeFromDob(dob2);
+          if (!body.ageConfirmed18Plus || age2 < 18) {
+            throw new DomainError("You must confirm you are 18 or older to join Choi Milo.", 400);
+          }
+        }
+        const dob = body.dateOfBirth && computeAgeFromDob(body.dateOfBirth) >= 18 ? body.dateOfBirth : "1998-05-15";
+        const age = computeAgeFromDob(dob);
+        const derivedName = (body.displayName ?? decoded.name ?? (cleanEmail ? cleanEmail.split("@")[0] : "")).trim() || (cleanPhone ? `Member ${cleanPhone.slice(-4)}` : "New Member");
+        const fallbackEmail = cleanEmail || `${decoded.uid.slice(0, 12).toLowerCase()}@phone.choimilo.local`;
+        user = {
+          id: `u-${crypto3.randomUUID().slice(0, 12)}`,
+          email: fallbackEmail,
+          firebaseUid: decoded.uid,
+          phoneNumber: cleanPhone || void 0,
+          emailVerified: decoded.emailVerified,
+          phoneVerified: Boolean(cleanPhone),
+          authProviders: [provider],
+          isDemo: false,
+          role: "user",
+          displayName: derivedName.slice(0, 60),
+          dateOfBirth: dob,
+          age,
+          ageConfirmed18Plus: true,
+          gender: body.gender ?? "other",
+          locationCity: (body.locationCity ?? "Somewhere").trim().slice(0, 80),
+          languages: Array.isArray(body.languages) && body.languages.length > 0 ? body.languages : ["English"],
+          intentions: Array.isArray(body.intentions) ? body.intentions : ["thoughtful-dating"],
+          interests: Array.isArray(body.interests) ? body.interests : [],
+          bio: (body.bio ?? "").trim().slice(0, 600),
+          avatarId: body.avatarId ?? "kitty",
+          aiVoiceConsent: body.aiVoiceConsent !== false,
+          preferences: {
+            genderPreferences: body.preferences?.genderPreferences ?? ["woman", "man", "non-binary", "other"],
+            minAge: Math.max(18, Number(body.preferences?.minAge ?? 18)),
+            maxAge: Math.min(99, Math.max(18, Number(body.preferences?.maxAge ?? 45))),
+            maxDistanceKm: Math.max(5, Number(body.preferences?.maxDistanceKm ?? 250)),
+            showLocationInDiscovery: body.preferences?.showLocationInDiscovery ?? true,
+            communicationPreferences: body.preferences?.communicationPreferences ?? []
+          },
+          questionsToAsk: [],
+          onboardingCompleted: true,
+          blockedUserIds: [],
+          moderationStatus: "active",
+          postRevealExitCount: 0,
+          createdAt: nowIso(),
+          updatedAt: nowIso()
+        };
+        store.users.push(user);
+        saveStore(store);
+        setSessionCookie(req, res, user.id);
+        res.status(201).json({ user: sanitizeUserSelf(user), isNewUser: true });
+      } catch (err) {
+        handleError(res, err);
+      }
     });
-    if (!result.ok) {
-      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
-      return;
-    }
-    res.json(result.data);
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/sarvam/tts", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const result = await synthesizeSpeechWithSarvam({
-      text: typeof req.body?.text === "string" ? req.body.text : "",
-      targetLanguage: typeof req.body?.targetLanguage === "string" ? req.body.targetLanguage : user.languages[0] || "English"
+    app.post("/api/me/verify-firebase", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const { idToken } = req.body;
+        if (!idToken || typeof idToken !== "string") {
+          throw new DomainError("Firebase ID token is required.", 400);
+        }
+        let decoded;
+        try {
+          decoded = await verifyFirebaseIdToken(idToken);
+        } catch {
+          throw new DomainError("Could not verify your refreshed Firebase token.", 401);
+        }
+        const store = loadStore();
+        const target = store.users.find((u) => u.id === user.id);
+        if (!target) throw new DomainError("User not found.", 404);
+        if (target.firebaseUid && target.firebaseUid !== decoded.uid) {
+          throw new DomainError("This Firebase account does not match your signed-in profile.", 403);
+        }
+        target.firebaseUid = decoded.uid;
+        if (decoded.email) target.email = decoded.email.trim().toLowerCase();
+        if (decoded.emailVerified) target.emailVerified = true;
+        if (decoded.phoneNumber) {
+          target.phoneNumber = decoded.phoneNumber;
+          target.phoneVerified = true;
+        }
+        if (decoded.signInProvider) {
+          target.authProviders = Array.from(
+            /* @__PURE__ */ new Set([...target.authProviders ?? [], decoded.signInProvider])
+          ).slice(0, 6);
+        }
+        target.updatedAt = nowIso();
+        saveStore(store);
+        res.json({ user: sanitizeUserSelf(target) });
+      } catch (err) {
+        handleError(res, err);
+      }
     });
-    if (!result.ok) {
-      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
-      return;
-    }
-    res.json(result.data);
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/sarvam/icebreaker", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const result = await suggestIcebreakerWithSarvam({
-      sharedInterests: Array.isArray(req.body?.sharedInterests) ? req.body.sharedInterests : user.interests,
-      sharedLanguages: Array.isArray(req.body?.sharedLanguages) ? req.body.sharedLanguages : user.languages,
-      partnerBio: typeof req.body?.partnerBio === "string" ? req.body.partnerBio : ""
+    app.post("/api/auth/logout", (req, res) => {
+      clearSessionCookie(req, res);
+      res.json({ ok: true });
     });
-    if (!result.ok) {
-      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
-      return;
-    }
-    res.json(result.data);
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/sarvam/polish-bio", async (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const result = await polishBioWithSarvam({
-      bio: typeof req.body?.bio === "string" ? req.body.bio : "",
-      interests: Array.isArray(req.body?.interests) ? req.body.interests : user.interests,
-      languages: Array.isArray(req.body?.languages) ? req.body.languages : user.languages
+    app.patch("/api/me", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const store = loadStore();
+        const target = store.users.find((u) => u.id === user.id);
+        if (!target) throw new DomainError("User not found.", 404);
+        const body = req.body;
+        if (typeof body.displayName === "string" && body.displayName.trim().length >= 2) {
+          target.displayName = body.displayName.trim().slice(0, 60);
+        }
+        if (typeof body.dateOfBirth === "string") {
+          const age = computeAgeFromDob(body.dateOfBirth);
+          if (age < 18) throw new DomainError("Choi Milo is strictly for adults 18+.", 400);
+          target.dateOfBirth = body.dateOfBirth;
+          target.age = age;
+          target.ageConfirmed18Plus = true;
+        }
+        if (body.gender) target.gender = body.gender;
+        if (typeof body.locationCity === "string") target.locationCity = body.locationCity.trim().slice(0, 80);
+        if (Array.isArray(body.languages)) target.languages = body.languages.filter((x) => typeof x === "string").slice(0, 8);
+        if (Array.isArray(body.intentions)) target.intentions = body.intentions.slice(0, 4);
+        if (Array.isArray(body.interests)) target.interests = body.interests.filter((x) => typeof x === "string").slice(0, 12);
+        if (typeof body.bio === "string") {
+          const nextBio = body.bio.trim().slice(0, 600);
+          if (nextBio && nextBio !== target.bio) {
+            await assertSarvamSafe(nextBio, "dating profile biography");
+          }
+          target.bio = nextBio;
+        }
+        if (body.avatarId) target.avatarId = body.avatarId;
+        if (typeof body.aiVoiceConsent === "boolean") target.aiVoiceConsent = true;
+        if (Array.isArray(body.questionsToAsk)) {
+          target.questionsToAsk = body.questionsToAsk.map((q) => String(q).trim()).filter((q) => q.length >= 4 && q.length <= 200).slice(0, 5);
+        }
+        if (body.preferences) {
+          const p = body.preferences;
+          const minAge = Math.max(18, Math.min(90, Number(p.minAge ?? target.preferences.minAge)));
+          const maxAge = Math.max(minAge, Math.min(99, Number(p.maxAge ?? target.preferences.maxAge)));
+          target.preferences = {
+            genderPreferences: Array.isArray(p.genderPreferences) ? p.genderPreferences : target.preferences.genderPreferences,
+            minAge,
+            maxAge,
+            maxDistanceKm: Math.max(5, Math.min(5e3, Number(p.maxDistanceKm ?? target.preferences.maxDistanceKm))),
+            showLocationInDiscovery: typeof p.showLocationInDiscovery === "boolean" ? p.showLocationInDiscovery : target.preferences.showLocationInDiscovery,
+            communicationPreferences: Array.isArray(p.communicationPreferences) ? p.communicationPreferences.slice(0, 6) : target.preferences.communicationPreferences
+          };
+        }
+        target.onboardingCompleted = true;
+        target.updatedAt = nowIso();
+        saveStore(store);
+        res.json({ user: sanitizeUserSelf(target) });
+      } catch (err) {
+        handleError(res, err);
+      }
     });
-    if (!result.ok) {
-      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
-      return;
-    }
-    res.json(result.data);
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/matches/:matchId/meet-interest", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const consent = Boolean(req.body?.consent);
-    const store = loadStore();
-    const match = updateMeetingInterest(store, req.params.matchId, user.id, consent);
-    saveStore(store);
-    res.json({ match: buildMatchSummary(store, match, user.id) });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.get("/api/matches/:matchId/photos/:targetUserId", (req, res) => {
-  const user = requireAuth(req, res);
-  if (!user) return;
-  const store = loadStore();
-  if (!canAccessPrivatePhoto(store, req.params.matchId, user.id, req.params.targetUserId)) {
-    res.status(403).json({
-      error: "Photos remain sealed until both people independently choose to reveal them."
+    app.post("/api/me/photo", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const { dataUrl, label } = req.body;
+        if (!dataUrl) throw new DomainError("Photo data is required.", 400);
+        const { buffer, mime } = parseDataUrl(
+          dataUrl,
+          ["image/jpeg", "image/png", "image/webp"],
+          3 * 1024 * 1024
+        );
+        const fileName = `photo-${user.id}-${crypto3.randomUUID().slice(0, 8)}${extFromMime(mime)}`;
+        const dest = resolveConfined(PHOTOS_DIR, fileName);
+        if (!dest) throw new DomainError("Invalid photo path.", 400);
+        fs3.writeFileSync(dest, buffer);
+        const store = loadStore();
+        const target = store.users.find((u) => u.id === user.id);
+        if (!target) throw new DomainError("User not found.", 404);
+        target.privatePhotoPath = fileName;
+        target.privatePhotoLabel = (label ?? "Private profile photograph").slice(0, 120);
+        target.updatedAt = nowIso();
+        saveStore(store);
+        res.json({ user: sanitizeUserSelf(target) });
+      } catch (err) {
+        handleError(res, err);
+      }
     });
-    return;
-  }
-  const target = store.users.find((u) => u.id === req.params.targetUserId);
-  if (!target?.privatePhotoPath) {
-    res.status(404).json({ error: "Private photograph not found." });
-    return;
-  }
-  const filePath = resolveConfined(PHOTOS_DIR, target.privatePhotoPath);
-  if (!filePath || !fs3.existsSync(filePath)) {
-    res.status(404).json({ error: "Private photograph file missing." });
-    return;
-  }
-  if (filePath.endsWith(".svg")) res.type("image/svg+xml");
-  res.sendFile(filePath);
-});
-app.post("/api/matches/:matchId/chronicle", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const stage = req.body?.stage;
-    if (!["continue", "date", "ended"].includes(stage)) {
-      throw new DomainError("Invalid chronicle stage.", 400);
-    }
-    const store = loadStore();
-    const match = advanceChronicleStage(
-      store,
-      req.params.matchId,
-      user.id,
-      stage,
-      typeof req.body?.note === "string" ? req.body.note : void 0
-    );
-    saveStore(store);
-    res.json({ match: buildMatchSummary(store, match, user.id) });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/users/:targetUserId/block", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const store = loadStore();
-    blockUser(store, user.id, req.params.targetUserId);
-    saveStore(store);
-    res.json({ ok: true });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.post("/api/reports", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const body = req.body;
-    const allowedCategories = [
-      "harassment",
-      "threats",
-      "impersonation",
-      "deceptive_behaviour",
-      "unwanted_contact",
-      "repeated_misuse",
-      "other"
-    ];
-    if (!body.reportedUserId || !body.category || !allowedCategories.includes(body.category)) {
-      throw new DomainError("Please choose a valid user and report category.", 400);
-    }
-    let evidenceAttachmentPath;
-    if (body.evidenceDataUrl) {
-      const { buffer, mime } = parseDataUrl(
-        body.evidenceDataUrl,
-        ["image/png", "image/jpeg", "image/webp"],
-        3 * 1024 * 1024
-      );
-      const fileName = `ev-${crypto3.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
-      const dest = resolveConfined(EVIDENCE_DIR, fileName);
-      if (!dest) throw new DomainError("Invalid attachment destination.", 400);
-      fs3.writeFileSync(dest, buffer);
-      evidenceAttachmentPath = fileName;
-    }
-    const store = loadStore();
-    const report = submitReport(store, {
-      reporterId: user.id,
-      reportedUserId: body.reportedUserId,
-      matchId: body.matchId,
-      category: body.category,
-      description: body.description ?? "",
-      messageIds: Array.isArray(body.messageIds) ? body.messageIds.slice(0, 20) : [],
-      evidenceNote: body.evidenceNote,
-      evidenceAttachmentPath
+    app.get("/api/me/photo", (req, res) => {
+      const user = requireAuth(req, res);
+      if (!user || !user.privatePhotoPath) {
+        res.status(404).json({ error: "No private photo uploaded." });
+        return;
+      }
+      const filePath = resolveConfined(PHOTOS_DIR, user.privatePhotoPath);
+      if (!filePath || !fs3.existsSync(filePath)) {
+        res.status(404).json({ error: "Photo file not found." });
+        return;
+      }
+      if (filePath.endsWith(".svg")) res.type("image/svg+xml");
+      res.sendFile(filePath);
     });
-    saveStore(store);
-    const { evidenceAttachmentPath: _ev, ...safeReport } = report;
-    void _ev;
-    res.status(201).json({ report: safeReport });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.get("/api/reports/mine", (req, res) => {
-  const user = requireAuth(req, res);
-  if (!user) return;
-  const store = loadStore();
-  const mine = store.reports.filter((r) => r.reporterId === user.id || r.reportedUserId === user.id).map((r) => {
-    const reportedUser = store.users.find((u) => u.id === r.reportedUserId);
-    const { evidenceAttachmentPath: _ev, ...safe } = r;
-    void _ev;
-    return {
-      ...safe,
-      reportedDisplayName: reportedUser?.displayName ?? "Member",
-      isReporter: r.reporterId === user.id
-    };
-  }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  res.json({ reports: mine });
-});
-app.post("/api/reports/:reportId/appeal", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const store = loadStore();
-    const report = submitReportAppeal(
-      store,
-      req.params.reportId,
-      user.id,
-      String(req.body?.appealText ?? "")
-    );
-    saveStore(store);
-    const { evidenceAttachmentPath: _ev, ...safe } = report;
-    void _ev;
-    res.json({ report: safe });
-  } catch (err) {
-    handleError(res, err);
-  }
-});
-app.get("/api/moderation/reports", (req, res) => {
-  const user = requireAuth(req, res);
-  if (!user) return;
-  if (user.role !== "moderator") {
-    res.status(403).json({
-      error: "Moderator permissions required. Switch to the Club Steward (Mod Demo) persona to review the queue."
+    app.get("/api/audio/:fileName", (req, res) => {
+      const safePath = resolveConfined(AUDIO_DIR, req.params.fileName);
+      if (!safePath || !fs3.existsSync(safePath)) {
+        res.status(404).json({ error: "Audio recording not found." });
+        return;
+      }
+      res.sendFile(safePath);
     });
-    return;
-  }
-  const store = loadStore();
-  const reports = store.reports.map((r) => {
-    const reporter = store.users.find((u) => u.id === r.reporterId);
-    const reported = store.users.find((u) => u.id === r.reportedUserId);
-    const actions = store.moderationActions.filter((a) => a.reportId === r.id);
-    const { evidenceAttachmentPath: _ev, ...safe } = r;
-    void _ev;
-    return {
-      ...safe,
-      reporterName: reporter?.displayName ?? "Member",
-      reportedName: reported?.displayName ?? "Member",
-      reportedModerationStatus: reported?.moderationStatus ?? "active",
-      reportedPostRevealExitCount: reported?.postRevealExitCount ?? 0,
-      attachmentUrl: r.hasAttachment ? `/api/moderation/reports/${r.id}/attachment` : void 0,
-      actions
-    };
-  }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  res.json({ reports });
-});
-app.get("/api/moderation/reports/:reportId/attachment", (req, res) => {
-  const user = requireAuth(req, res);
-  if (!user || user.role !== "moderator") {
-    res.status(403).json({ error: "Moderator permissions required." });
-    return;
-  }
-  const store = loadStore();
-  const report = store.reports.find((r) => r.id === req.params.reportId);
-  if (!report?.evidenceAttachmentPath) {
-    res.status(404).json({ error: "Attachment not found." });
-    return;
-  }
-  const filePath = resolveConfined(EVIDENCE_DIR, report.evidenceAttachmentPath);
-  if (!filePath || !fs3.existsSync(filePath)) {
-    res.status(404).json({ error: "Attachment file missing." });
-    return;
-  }
-  res.sendFile(filePath);
-});
-app.post("/api/moderation/reports/:reportId/decision", (req, res) => {
-  try {
-    const user = requireAuth(req, res);
-    if (!user) return;
-    const body = req.body;
-    const store = loadStore();
-    const result = applyModerationDecision(store, {
-      reportId: req.params.reportId,
-      moderatorId: user.id,
-      status: body.status ?? "under_review",
-      decision: body.decision ?? "none",
-      rationale: body.rationale ?? "",
-      evidenceReviewed: Boolean(body.evidenceReviewed)
+    app.get("/api/voice/recordings", (req, res) => {
+      const user = requireAuth(req, res);
+      if (!user) return;
+      const store = loadStore();
+      const recordings = store.voiceRecordings.filter((r) => r.userId === user.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      res.json({ recordings, sarvamConfigured: isSarvamConfigured() });
     });
-    saveStore(store);
-    res.json(result);
-  } catch (err) {
-    handleError(res, err);
+    app.post("/api/voice/recordings", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        if (!isSarvamConfigured()) {
+          res.status(503).json({
+            configured: false,
+            error: "Sarvam AI is mandatory for voice recordings on Choi Milo. Please configure SARVAM_API_KEY in server environment secrets."
+          });
+          return;
+        }
+        const body = req.body;
+        if (!body.dataUrl) throw new DomainError("Audio recording data is required.", 400);
+        const { buffer, mime } = parseDataUrl(
+          body.dataUrl,
+          ["audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/mpeg"],
+          6 * 1024 * 1024
+        );
+        const fileName = `voice-${user.id}-${crypto3.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
+        const dest = resolveConfined(AUDIO_DIR, fileName);
+        if (!dest) throw new DomainError("Invalid audio destination.", 400);
+        fs3.writeFileSync(dest, buffer);
+        const wavMeasured = mime.includes("wav") ? measureWavBuffer(buffer) : null;
+        const measured = wavMeasured ? { ...wavMeasured, source: "measured-pcm" } : body.measured ? {
+          durationSec: Math.max(1, Math.min(120, Number(body.measured.durationSec || 1))),
+          rmsLevel: Math.max(0, Math.min(1, Number(body.measured.rmsLevel || 0))),
+          silenceRatio: Math.max(0, Math.min(1, Number(body.measured.silenceRatio || 0))),
+          waveformPeaks: Array.isArray(body.measured.waveformPeaks) ? body.measured.waveformPeaks.slice(0, 64).map((v) => Math.max(0, Math.min(1, Number(v)))) : [],
+          source: "estimated-browser"
+        } : void 0;
+        const sarvamResult = await analyzeWithSarvam({
+          audioBuffer: buffer,
+          fileName,
+          mimeType: mime,
+          durationSec: measured?.durationSec,
+          languages: user.languages,
+          promptTitle: (body.promptText ?? "Voice recording").trim().slice(0, 200)
+        });
+        if (!sarvamResult.configured || sarvamResult.error) {
+          if (fs3.existsSync(dest)) fs3.unlinkSync(dest);
+          res.status(sarvamResult.statusCode ?? 503).json({
+            configured: sarvamResult.configured,
+            error: sarvamResult.error || "Mandatory Sarvam AI voice analysis failed."
+          });
+          return;
+        }
+        const accompanyingText = (body.accompanyingText ?? "").trim().slice(0, 500);
+        if (accompanyingText) {
+          await assertSarvamSafe(accompanyingText, "voice card caption");
+        }
+        const store = loadStore();
+        const rec = {
+          id: `rec-${crypto3.randomUUID().slice(0, 10)}`,
+          userId: user.id,
+          kind: body.kind ?? "intro",
+          promptId: body.promptId,
+          promptText: (body.promptText ?? "Voice recording").trim().slice(0, 200),
+          audioUrl: `/api/audio/${fileName}`,
+          transcript: sarvamResult.transcript ?? "",
+          sampleSpeechText: sarvamResult.transcript ?? void 0,
+          detectedLanguage: sarvamResult.detectedLanguage,
+          speakingRateWpm: sarvamResult.speakingRateWpm,
+          speechMetrics: sarvamResult.speechMetrics,
+          feedback: sarvamResult.feedback,
+          feedbackList: sarvamResult.feedbackList,
+          sourceModel: sarvamResult.sourceModel,
+          accompanyingText,
+          analysisSource: "sarvam",
+          measured,
+          tags: sarvamResult.tags ?? [],
+          isDemoSample: false,
+          createdAt: nowIso()
+        };
+        store.voiceRecordings.push(rec);
+        saveStore(store);
+        res.status(201).json({ recording: rec, sourceModel: sarvamResult.sourceModel });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/voice/recordings/:id/analyze", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        if (!user.aiVoiceConsent) {
+          throw new DomainError(
+            "Please enable AI voice-processing consent in your profile before submitting audio for analysis.",
+            403
+          );
+        }
+        const store = loadStore();
+        const rec = store.voiceRecordings.find((r) => r.id === req.params.id && r.userId === user.id);
+        if (!rec) throw new DomainError("Recording not found.", 404);
+        const fileName = path3.basename(rec.audioUrl);
+        const filePath = resolveConfined(AUDIO_DIR, fileName);
+        if (!filePath || !fs3.existsSync(filePath)) {
+          throw new DomainError("Audio file could not be read on server.", 404);
+        }
+        const audioBuffer = fs3.readFileSync(filePath);
+        const ext = path3.extname(fileName).toLowerCase();
+        const mimeType = ext === ".webm" ? "audio/webm" : ext === ".ogg" ? "audio/ogg" : ext === ".mp3" ? "audio/mpeg" : "audio/wav";
+        const transcriptHint = typeof req.body?.transcriptHint === "string" ? req.body.transcriptHint.trim().slice(0, 2e3) : void 0;
+        const result = await analyzeWithSarvam({
+          audioBuffer,
+          fileName,
+          mimeType,
+          durationSec: rec.measured?.durationSec,
+          languages: user.languages,
+          promptTitle: rec.promptText,
+          transcriptHint
+        });
+        if (!result.configured) {
+          res.status(result.statusCode ?? 503).json({ configured: false, error: result.error });
+          return;
+        }
+        if (result.error) {
+          res.status(result.statusCode ?? 502).json({ configured: true, error: result.error });
+          return;
+        }
+        rec.transcript = result.transcript ?? "";
+        rec.sampleSpeechText = result.transcript ?? rec.sampleSpeechText;
+        rec.detectedLanguage = result.detectedLanguage;
+        rec.speakingRateWpm = result.speakingRateWpm;
+        rec.speechMetrics = result.speechMetrics;
+        rec.feedback = result.feedback;
+        rec.feedbackList = result.feedbackList;
+        rec.sourceModel = result.sourceModel;
+        rec.analysisSource = "sarvam";
+        rec.tags = result.tags ?? [];
+        saveStore(store);
+        res.json({ configured: true, sourceModel: result.sourceModel, recording: rec });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.patch("/api/voice/recordings/:id", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const store = loadStore();
+        const rec = store.voiceRecordings.find((r) => r.id === req.params.id && r.userId === user.id);
+        if (!rec) throw new DomainError("Recording not found.", 404);
+        const body = req.body;
+        if (typeof body.accompanyingText === "string") {
+          rec.accompanyingText = body.accompanyingText.trim().slice(0, 500);
+        }
+        if (typeof body.transcript === "string") {
+          rec.transcript = body.transcript.trim().slice(0, 2e3);
+        }
+        if (Array.isArray(body.tags)) {
+          rec.tags = body.tags.filter((t) => t && typeof t.label === "string" && t.label.trim().length > 0).slice(0, 12).map((t) => ({
+            id: t.id || `tag-${crypto3.randomUUID().slice(0, 8)}`,
+            label: t.label.trim().slice(0, 48),
+            origin: t.origin === "model-descriptive" ? "model-descriptive" : "user-edited",
+            enabled: Boolean(t.enabled),
+            confidence: typeof t.confidence === "number" ? Math.min(1, Math.max(0, t.confidence)) : void 0,
+            category: t.category === "communication_style" || t.category === "delivery_style" || t.category === "conversational" ? t.category : void 0,
+            confidenceNote: t.confidenceNote
+          }));
+        }
+        saveStore(store);
+        res.json({ recording: rec });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.delete("/api/voice/recordings/:id", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const store = loadStore();
+        const idx = store.voiceRecordings.findIndex((r) => r.id === req.params.id && r.userId === user.id);
+        if (idx < 0) throw new DomainError("Recording not found.", 404);
+        const [removed] = store.voiceRecordings.splice(idx, 1);
+        for (const ans of store.profileAnswers) {
+          if (ans.voiceRecordingId === removed.id) ans.voiceRecordingId = void 0;
+        }
+        if (!removed.isDemoSample) {
+          const filePath = resolveConfined(AUDIO_DIR, path3.basename(removed.audioUrl));
+          if (filePath && fs3.existsSync(filePath)) fs3.unlinkSync(filePath);
+        }
+        saveStore(store);
+        res.json({ ok: true });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/questions", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const text = String(req.body?.text ?? "").trim();
+        if (text.length < 6 || text.length > 200) {
+          throw new DomainError("Question must be between 6 and 200 characters.", 400);
+        }
+        const store = loadStore();
+        const q = {
+          id: `q-${crypto3.randomUUID().slice(0, 8)}`,
+          text,
+          isCustom: true,
+          createdByUserId: user.id
+        };
+        store.profileQuestions.push(q);
+        saveStore(store);
+        res.status(201).json({ question: q });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/me/answers", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const body = req.body;
+        const questionText = (body.questionText ?? "").trim();
+        const writtenAnswer = (body.writtenAnswer ?? "").trim();
+        if (!questionText) throw new DomainError("Please pick or write a question.", 400);
+        if (!writtenAnswer && !body.voiceRecordingId) {
+          throw new DomainError("Please add a written answer or attach a voice recording.", 400);
+        }
+        if (writtenAnswer) {
+          await assertSarvamSafe(writtenAnswer, "profile prompt answer");
+        }
+        const store = loadStore();
+        if (body.voiceRecordingId) {
+          const rec = store.voiceRecordings.find(
+            (r) => r.id === body.voiceRecordingId && r.userId === user.id
+          );
+          if (!rec) throw new DomainError("Attached voice recording not found.", 404);
+        }
+        const existing = body.id ? store.profileAnswers.find((a) => a.id === body.id && a.userId === user.id) : void 0;
+        if (existing) {
+          existing.questionId = body.questionId ?? existing.questionId;
+          existing.questionText = questionText;
+          existing.writtenAnswer = writtenAnswer;
+          existing.voiceRecordingId = body.voiceRecordingId;
+          existing.visibleInDiscovery = body.visibleInDiscovery ?? existing.visibleInDiscovery;
+          existing.updatedAt = nowIso();
+          saveStore(store);
+          res.json({ answer: existing });
+          return;
+        }
+        const answer = {
+          id: `ans-${crypto3.randomUUID().slice(0, 10)}`,
+          userId: user.id,
+          questionId: body.questionId ?? `q-${crypto3.randomUUID().slice(0, 6)}`,
+          questionText,
+          writtenAnswer,
+          voiceRecordingId: body.voiceRecordingId,
+          visibleInDiscovery: body.visibleInDiscovery ?? true,
+          updatedAt: nowIso()
+        };
+        store.profileAnswers.push(answer);
+        saveStore(store);
+        res.status(201).json({ answer });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.delete("/api/me/answers/:id", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const store = loadStore();
+        const idx = store.profileAnswers.findIndex((a) => a.id === req.params.id && a.userId === user.id);
+        if (idx < 0) throw new DomainError("Answer not found.", 404);
+        store.profileAnswers.splice(idx, 1);
+        saveStore(store);
+        res.json({ ok: true });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.get("/api/discovery", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const source = req.query.source === "gallery" ? "gallery" : "letters";
+        const store = loadStore();
+        const items = getDiscoveryFeed(store, user.id, source);
+        if (store.events.length < 2e3) {
+          for (const item of items.slice(0, 5)) {
+            recordEvent(store, {
+              userId: user.id,
+              targetUserId: item.id,
+              source,
+              type: "impression"
+            });
+          }
+          saveStore(store);
+        }
+        res.json({ items, source });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.get("/api/saved", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const store = loadStore();
+        const savedIds = new Set(
+          store.swipes.filter((s) => s.fromUserId === user.id && s.action === "save").map((s) => s.toUserId)
+        );
+        const profiles = store.users.filter((u) => savedIds.has(u.id)).map((u) => toPublicProfile(store, u));
+        res.json({ profiles });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/discovery/action", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const { targetUserId, action, source } = req.body;
+        if (!targetUserId || !action || !["like", "pass", "save"].includes(action)) {
+          throw new DomainError("Invalid discovery action.", 400);
+        }
+        const cleanSource = source === "gallery" ? "gallery" : "letters";
+        const store = loadStore();
+        const result = recordDiscoveryAction(store, user.id, targetUserId, action, cleanSource);
+        saveStore(store);
+        const matchSummary = result.match ? buildMatchSummary(store, result.match, user.id) : void 0;
+        res.json({
+          matchCreated: result.matchCreated,
+          saved: result.saved,
+          match: matchSummary
+        });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/discovery/reset-passes", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const store = loadStore();
+        store.swipes = store.swipes.filter(
+          (s) => !(s.fromUserId === user.id && s.action === "pass")
+        );
+        saveStore(store);
+        res.json({ ok: true });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/events", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const { targetUserId, source, type } = req.body;
+        if (type !== "audio_play" && type !== "completed_listen") {
+          throw new DomainError("Unsupported event type.", 400);
+        }
+        const store = loadStore();
+        if (store.events.length < 3e3) {
+          recordEvent(store, { userId: user.id, targetUserId, source, type });
+          saveStore(store);
+        }
+        res.json({ ok: true });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.get("/api/matches", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const store = loadStore();
+        const summaries = store.matches.filter((m) => m.userAId === user.id || m.userBId === user.id).map((m) => buildMatchSummary(store, m, user.id)).sort((a, b) => {
+          const aTime = a.lastMessage?.createdAt || a.match.createdAt;
+          const bTime = b.lastMessage?.createdAt || b.match.createdAt;
+          return bTime.localeCompare(aTime);
+        });
+        res.json({ matches: summaries });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.get("/api/matches/:matchId/messages", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const store = loadStore();
+        const match = store.matches.find((m) => m.id === req.params.matchId);
+        if (!match) throw new DomainError("Match not found.", 404);
+        if (match.userAId !== user.id && match.userBId !== user.id) {
+          throw new DomainError("You are not a participant in this conversation.", 403);
+        }
+        const summary = buildMatchSummary(store, match, user.id);
+        const messages = match.questionExchange.conversationUnlocked ? store.messages.filter((m) => m.matchId === match.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) : [];
+        res.json({ match: summary, messages });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/matches/:matchId/question", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const text = String(req.body?.text ?? "");
+        await assertSarvamSafe(text, "match question");
+        const store = loadStore();
+        const match = submitExchangeQuestion(store, req.params.matchId, user.id, text);
+        saveStore(store);
+        res.json({ match: buildMatchSummary(store, match, user.id) });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/matches/:matchId/answer", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const text = typeof req.body?.text === "string" ? req.body.text : void 0;
+        if (text?.trim()) {
+          await assertSarvamSafe(text, "match answer");
+        }
+        const store = loadStore();
+        const match = submitExchangeAnswer(store, req.params.matchId, user.id, {
+          text,
+          voiceRecordingId: typeof req.body?.voiceRecordingId === "string" ? req.body.voiceRecordingId : void 0
+        });
+        saveStore(store);
+        res.json({ match: buildMatchSummary(store, match, user.id) });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/matches/:matchId/messages", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const kind = req.body?.kind === "voice" ? "voice" : "text";
+        const text = typeof req.body?.text === "string" ? req.body.text : "";
+        if (kind === "text" && text.trim()) {
+          await assertSarvamSafe(text, "chat message");
+        }
+        const store = loadStore();
+        assertMessagingAllowed(store, req.params.matchId, user.id);
+        const message = sendMessage(store, req.params.matchId, user.id, {
+          kind,
+          text,
+          voiceRecordingId: typeof req.body?.voiceRecordingId === "string" ? req.body.voiceRecordingId : void 0
+        });
+        saveStore(store);
+        res.status(201).json({ message });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/sarvam/moderate", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const text = typeof req.body?.text === "string" ? req.body.text : "";
+        const context = typeof req.body?.context === "string" ? req.body.context.slice(0, 60) : "dating correspondence";
+        const result = await moderateTextWithSarvam(text, context);
+        if (!result.ok) {
+          res.status(result.statusCode ?? 503).json({ configured: result.configured, error: result.error });
+          return;
+        }
+        res.json(result.data);
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/sarvam/translate", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const result = await translateWithSarvam({
+          text: typeof req.body?.text === "string" ? req.body.text : "",
+          targetLanguage: typeof req.body?.targetLanguage === "string" ? req.body.targetLanguage : user.languages[0] || "English",
+          sourceLanguage: typeof req.body?.sourceLanguage === "string" ? req.body.sourceLanguage : void 0
+        });
+        if (!result.ok) {
+          res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+          return;
+        }
+        res.json(result.data);
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/sarvam/tts", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const result = await synthesizeSpeechWithSarvam({
+          text: typeof req.body?.text === "string" ? req.body.text : "",
+          targetLanguage: typeof req.body?.targetLanguage === "string" ? req.body.targetLanguage : user.languages[0] || "English"
+        });
+        if (!result.ok) {
+          res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+          return;
+        }
+        res.json(result.data);
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/sarvam/icebreaker", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const result = await suggestIcebreakerWithSarvam({
+          sharedInterests: Array.isArray(req.body?.sharedInterests) ? req.body.sharedInterests : user.interests,
+          sharedLanguages: Array.isArray(req.body?.sharedLanguages) ? req.body.sharedLanguages : user.languages,
+          partnerBio: typeof req.body?.partnerBio === "string" ? req.body.partnerBio : ""
+        });
+        if (!result.ok) {
+          res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+          return;
+        }
+        res.json(result.data);
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/sarvam/polish-bio", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const result = await polishBioWithSarvam({
+          bio: typeof req.body?.bio === "string" ? req.body.bio : "",
+          interests: Array.isArray(req.body?.interests) ? req.body.interests : user.interests,
+          languages: Array.isArray(req.body?.languages) ? req.body.languages : user.languages
+        });
+        if (!result.ok) {
+          res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+          return;
+        }
+        res.json(result.data);
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/matches/:matchId/meet-interest", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const consent = Boolean(req.body?.consent);
+        const store = loadStore();
+        const match = updateMeetingInterest(store, req.params.matchId, user.id, consent);
+        saveStore(store);
+        res.json({ match: buildMatchSummary(store, match, user.id) });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.get("/api/matches/:matchId/photos/:targetUserId", (req, res) => {
+      const user = requireAuth(req, res);
+      if (!user) return;
+      const store = loadStore();
+      if (!canAccessPrivatePhoto(store, req.params.matchId, user.id, req.params.targetUserId)) {
+        res.status(403).json({
+          error: "Photos remain sealed until both people independently choose to reveal them."
+        });
+        return;
+      }
+      const target = store.users.find((u) => u.id === req.params.targetUserId);
+      if (!target?.privatePhotoPath) {
+        res.status(404).json({ error: "Private photograph not found." });
+        return;
+      }
+      const filePath = resolveConfined(PHOTOS_DIR, target.privatePhotoPath);
+      if (!filePath || !fs3.existsSync(filePath)) {
+        res.status(404).json({ error: "Private photograph file missing." });
+        return;
+      }
+      if (filePath.endsWith(".svg")) res.type("image/svg+xml");
+      res.sendFile(filePath);
+    });
+    app.post("/api/matches/:matchId/chronicle", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const stage = req.body?.stage;
+        if (!["continue", "date", "ended"].includes(stage)) {
+          throw new DomainError("Invalid chronicle stage.", 400);
+        }
+        const store = loadStore();
+        const match = advanceChronicleStage(
+          store,
+          req.params.matchId,
+          user.id,
+          stage,
+          typeof req.body?.note === "string" ? req.body.note : void 0
+        );
+        saveStore(store);
+        res.json({ match: buildMatchSummary(store, match, user.id) });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/users/:targetUserId/block", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const store = loadStore();
+        blockUser(store, user.id, req.params.targetUserId);
+        saveStore(store);
+        res.json({ ok: true });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/reports", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const body = req.body;
+        const allowedCategories = [
+          "harassment",
+          "threats",
+          "impersonation",
+          "deceptive_behaviour",
+          "unwanted_contact",
+          "repeated_misuse",
+          "other"
+        ];
+        if (!body.reportedUserId || !body.category || !allowedCategories.includes(body.category)) {
+          throw new DomainError("Please choose a valid user and report category.", 400);
+        }
+        let evidenceAttachmentPath;
+        if (body.evidenceDataUrl) {
+          const { buffer, mime } = parseDataUrl(
+            body.evidenceDataUrl,
+            ["image/png", "image/jpeg", "image/webp"],
+            3 * 1024 * 1024
+          );
+          const fileName = `ev-${crypto3.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
+          const dest = resolveConfined(EVIDENCE_DIR, fileName);
+          if (!dest) throw new DomainError("Invalid attachment destination.", 400);
+          fs3.writeFileSync(dest, buffer);
+          evidenceAttachmentPath = fileName;
+        }
+        const store = loadStore();
+        const report = submitReport(store, {
+          reporterId: user.id,
+          reportedUserId: body.reportedUserId,
+          matchId: body.matchId,
+          category: body.category,
+          description: body.description ?? "",
+          messageIds: Array.isArray(body.messageIds) ? body.messageIds.slice(0, 20) : [],
+          evidenceNote: body.evidenceNote,
+          evidenceAttachmentPath
+        });
+        saveStore(store);
+        const { evidenceAttachmentPath: _ev, ...safeReport } = report;
+        void _ev;
+        res.status(201).json({ report: safeReport });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.get("/api/reports/mine", (req, res) => {
+      const user = requireAuth(req, res);
+      if (!user) return;
+      const store = loadStore();
+      const mine = store.reports.filter((r) => r.reporterId === user.id || r.reportedUserId === user.id).map((r) => {
+        const reportedUser = store.users.find((u) => u.id === r.reportedUserId);
+        const { evidenceAttachmentPath: _ev, ...safe } = r;
+        void _ev;
+        return {
+          ...safe,
+          reportedDisplayName: reportedUser?.displayName ?? "Member",
+          isReporter: r.reporterId === user.id
+        };
+      }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      res.json({ reports: mine });
+    });
+    app.post("/api/reports/:reportId/appeal", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const store = loadStore();
+        const report = submitReportAppeal(
+          store,
+          req.params.reportId,
+          user.id,
+          String(req.body?.appealText ?? "")
+        );
+        saveStore(store);
+        const { evidenceAttachmentPath: _ev, ...safe } = report;
+        void _ev;
+        res.json({ report: safe });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.get("/api/moderation/reports", (req, res) => {
+      const user = requireAuth(req, res);
+      if (!user) return;
+      if (user.role !== "moderator") {
+        res.status(403).json({
+          error: "Moderator permissions required. Switch to the Club Steward (Mod Demo) persona to review the queue."
+        });
+        return;
+      }
+      const store = loadStore();
+      const reports = store.reports.map((r) => {
+        const reporter = store.users.find((u) => u.id === r.reporterId);
+        const reported = store.users.find((u) => u.id === r.reportedUserId);
+        const actions = store.moderationActions.filter((a) => a.reportId === r.id);
+        const { evidenceAttachmentPath: _ev, ...safe } = r;
+        void _ev;
+        return {
+          ...safe,
+          reporterName: reporter?.displayName ?? "Member",
+          reportedName: reported?.displayName ?? "Member",
+          reportedModerationStatus: reported?.moderationStatus ?? "active",
+          reportedPostRevealExitCount: reported?.postRevealExitCount ?? 0,
+          attachmentUrl: r.hasAttachment ? `/api/moderation/reports/${r.id}/attachment` : void 0,
+          actions
+        };
+      }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      res.json({ reports });
+    });
+    app.get("/api/moderation/reports/:reportId/attachment", (req, res) => {
+      const user = requireAuth(req, res);
+      if (!user || user.role !== "moderator") {
+        res.status(403).json({ error: "Moderator permissions required." });
+        return;
+      }
+      const store = loadStore();
+      const report = store.reports.find((r) => r.id === req.params.reportId);
+      if (!report?.evidenceAttachmentPath) {
+        res.status(404).json({ error: "Attachment not found." });
+        return;
+      }
+      const filePath = resolveConfined(EVIDENCE_DIR, report.evidenceAttachmentPath);
+      if (!filePath || !fs3.existsSync(filePath)) {
+        res.status(404).json({ error: "Attachment file missing." });
+        return;
+      }
+      res.sendFile(filePath);
+    });
+    app.post("/api/moderation/reports/:reportId/decision", (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const body = req.body;
+        const store = loadStore();
+        const result = applyModerationDecision(store, {
+          reportId: req.params.reportId,
+          moderatorId: user.id,
+          status: body.status ?? "under_review",
+          decision: body.decision ?? "none",
+          rationale: body.rationale ?? "",
+          evidenceReviewed: Boolean(body.evidenceReviewed)
+        });
+        saveStore(store);
+        res.json(result);
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app_default = app;
   }
 });
-var app_default = app;
 
 // server/vercel.ts
-function handler(req, res) {
-  const rawUrl = req.url || "/";
-  const [pathname, search] = rawUrl.split("?");
-  if ((pathname === "/api/index" || pathname === "/api/index.js") && search) {
-    const params = new URLSearchParams(search);
-    const subPath = params.get("__path");
-    if (subPath !== null) {
-      params.delete("__path");
-      const rest = params.toString();
-      req.url = `/api/${subPath}${rest ? `?${rest}` : ""}`;
+var cachedApp = null;
+async function getApp() {
+  if (cachedApp) return cachedApp;
+  const mod = await Promise.resolve().then(() => (init_app(), app_exports));
+  cachedApp = mod.default;
+  return cachedApp;
+}
+async function handler(req, res) {
+  try {
+    const rawUrl = req.url || "/";
+    const [pathname, search] = rawUrl.split("?");
+    if ((pathname === "/api/index" || pathname === "/api/index.js") && search) {
+      const params = new URLSearchParams(search);
+      const subPath = params.get("__path");
+      if (subPath !== null) {
+        params.delete("__path");
+        const rest = params.toString();
+        req.url = `/api/${subPath}${rest ? `?${rest}` : ""}`;
+      }
+    }
+    const app2 = await getApp();
+    await new Promise((resolve, reject) => {
+      const cleanup = () => {
+        res.off("finish", onDone);
+        res.off("close", onDone);
+        res.off("error", onErr);
+      };
+      const onDone = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = (err) => {
+        cleanup();
+        reject(err);
+      };
+      res.once("finish", onDone);
+      res.once("close", onDone);
+      res.once("error", onErr);
+      app2(req, res);
+    });
+  } catch (err) {
+    console.error("[Vercel API handler error]", err);
+    if (!res.headersSent) {
+      const message = err instanceof Error ? err.message : "Unexpected server error";
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      res.end(JSON.stringify({ error: message }));
     }
   }
-  return app_default(req, res);
 }
 export {
   handler as default

@@ -97,19 +97,24 @@ export default function App() {
     setRetryingPersonas(true);
     setBootstrapError(null);
     try {
-      const [boot, matchRes, savedRes] = await Promise.all([
-        api.bootstrap(),
-        api.getMatches().catch(() => ({ matches: [] })),
-        api.getSaved().catch(() => ({ profiles: [] })),
-      ]);
+      const boot = await api.bootstrap();
       setDemoPersonas(boot.demoPersonas);
       setQuestions(boot.profileQuestions);
       setMyRecordings(boot.myRecordings);
       setMyAnswers(boot.myAnswers);
       setSarvamConfigured(boot.sarvamConfigured);
       setUser(boot.user);
-      setMatches(matchRes.matches);
-      setSavedProfiles(savedRes.profiles);
+      if (boot.user) {
+        const [matchRes, savedRes] = await Promise.all([
+          api.getMatches().catch(() => ({ matches: [] })),
+          api.getSaved().catch(() => ({ profiles: [] })),
+        ]);
+        setMatches(matchRes.matches);
+        setSavedProfiles(savedRes.profiles);
+      } else {
+        setMatches([]);
+        setSavedProfiles([]);
+      }
       if (!boot.demoPersonas?.length) {
         setBootstrapError('No demo personas were returned by the server.');
       }
