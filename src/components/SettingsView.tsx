@@ -1,25 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   CheckCircle2,
   KeyRound,
   LogOut,
   Mail,
   Moon,
+  RefreshCw,
   Shield,
   ShieldCheck,
-  Smartphone,
   Sun,
   User as UserIcon,
+  Volume2,
+  AlertTriangle,
 } from 'lucide-react';
+import type { SarvamDiagnostics } from '../../shared/types.ts';
+import { BULBUL_VOICES } from '../../shared/types.ts';
 import { api, type SelfUser } from '../lib/api.ts';
 import {
   auth,
-  createRecaptchaVerifier,
   formatFirebaseAuthError,
-  linkWithPhoneNumber,
   sendEmailVerification,
   sendPasswordResetEmail,
-  type ConfirmationResult,
 } from '../lib/firebase.ts';
 import { VintageAvatar } from './Illustrations.tsx';
 
@@ -45,34 +47,70 @@ export function SettingsView({
   onNotice,
 }: SettingsViewProps) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [phoneInput, setPhoneInput] = useState(user.phoneNumber || '');
-  const [otpCode, setOtpCode] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
-  const confirmRef = useRef<ConfirmationResult | null>(null);
-  const recaptchaRef = useRef<ReturnType<typeof createRecaptchaVerifier> | null>(null);
+  const [diagnostics, setDiagnostics] = useState<SarvamDiagnostics | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagError, setDiagError] = useState<string | null>(null);
+  const [bulbulVoice, setBulbulVoice] = useState<string>(() => {
+    try {
+      return localStorage.getItem('choi_milo_bulbul_voice') || BULBUL_VOICES[0].id;
+    } catch {
+      return BULBUL_VOICES[0].id;
+    }
+  });
+  const [bulbulPace, setBulbulPace] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('choi_milo_bulbul_pace'));
+      return [0.85, 1, 1.25].includes(saved) ? saved : 1;
+    } catch {
+      return 1;
+    }
+  });
+
+  const loadDiagnostics = async () => {
+    setDiagLoading(true);
+    setDiagError(null);
+    try {
+      const res = await api.getSarvamDiagnostics();
+      setDiagnostics(res);
+    } catch (err) {
+      setDiagError(err instanceof Error ? err.message : 'Could not fetch Sarvam diagnostics.');
+    } finally {
+      setDiagLoading(false);
+    }
+  };
 
   useEffect(() => {
-    return () => {
-      try {
-        recaptchaRef.current?.clear();
-      } catch {
-        // ignore cleanup error
-      }
-      recaptchaRef.current = null;
-    };
+    loadDiagnostics();
   }, []);
+
+  const handleVoicePrefChange = (voiceId: string) => {
+    setBulbulVoice(voiceId);
+    try {
+      localStorage.setItem('choi_milo_bulbul_voice', voiceId);
+    } catch {
+      // ignore storage errors
+    }
+    onNotice('Preferred Bulbul voice updated across Discovery and Letters.', 'success');
+  };
+
+  const handlePacePrefChange = (pace: number) => {
+    setBulbulPace(pace);
+    try {
+      localStorage.setItem('choi_milo_bulbul_pace', String(pace));
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const fbUser = auth.currentUser;
   const emailDisplay = fbUser?.email || (user.email.endsWith('@phone.choimilo.local') ? '' : user.email);
   const isEmailVerified = Boolean(fbUser?.emailVerified || user.emailVerified);
-  const phoneDisplay = fbUser?.phoneNumber || user.phoneNumber || '';
-  const isPhoneVerified = Boolean(fbUser?.phoneNumber || user.phoneVerified);
   const linkedProviders = Array.from(
     new Set([
       ...(fbUser?.providerData.map((p) => p.providerId) || []),
       ...(user.authProviders || []),
     ])
-  );
+  ).filter((p) => p !== 'phone');
 
   const handleSendPasswordReset = async () => {
     if (!emailDisplay) {
@@ -94,7 +132,7 @@ export function SettingsView({
 
   const handleSendEmailVerification = async () => {
     if (!fbUser) {
-      onNotice('Please sign in with your Firebase account to send verification email.', 'error');
+      onNotice('Sign in with Google or Gmail OTP to verify your email address.', 'info');
       return;
     }
     setBusyAction('verify-email');
@@ -108,64 +146,14 @@ export function SettingsView({
     }
   };
 
-  const handleSendPhoneOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!fbUser) {
-      onNotice('Sign in with a real Firebase account to link and verify a phone number.', 'error');
-      return;
-    }
-    const cleanPhone = phoneInput.trim();
-    if (!cleanPhone.startsWith('+') || cleanPhone.length < 8) {
-      onNotice('Include your country code, for example +919876543210.', 'error');
-      return;
-    }
-    setBusyAction('send-otp');
-    try {
-      try {
-        recaptchaRef.current?.clear();
-      } catch {
-        // ignore
-      }
-      const verifier = createRecaptchaVerifier('settings-recaptcha');
-      recaptchaRef.current = verifier;
-      const confirmation = await linkWithPhoneNumber(fbUser, cleanPhone, verifier);
-      confirmRef.current = confirmation;
-      setOtpSent(true);
-      onNotice(`OTP code sent to ${cleanPhone}.`, 'info');
-    } catch (err) {
-      onNotice(formatFirebaseAuthError(err), 'error');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleVerifyPhoneOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!confirmRef.current || !auth.currentUser) return;
-    setBusyAction('verify-otp');
-    try {
-      await confirmRef.current.confirm(otpCode.trim());
-      const idToken = await auth.currentUser.getIdToken(true);
-      const res = await api.syncFirebaseVerification(idToken);
-      onUserChange(res.user);
-      setOtpSent(false);
-      setOtpCode('');
-      onNotice('Phone number verified via OTP and linked to your account.', 'success');
-    } catch (err) {
-      onNotice(formatFirebaseAuthError(err), 'error');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
   const providerLabel = (id: string) => {
     switch (id) {
       case 'google.com':
         return 'Google';
+      case 'email-otp':
+        return 'Gmail / Email OTP';
       case 'password':
         return 'Email & Password';
-      case 'phone':
-        return 'Phone OTP';
       default:
         return id;
     }
@@ -173,12 +161,10 @@ export function SettingsView({
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
-      <div id="settings-recaptcha" />
-
       <div>
         <h1 className="font-serif text-3xl font-medium sm:text-4xl">Settings</h1>
         <p className="mt-1 text-xs sm:text-sm text-[var(--text-secondary)]">
-          Manage your Choi Milo profile, Firebase login methods, OTP verification, and session.
+          Manage your Choi Milo profile, Gmail/email sign-in, voice style, and Sarvam AI diagnostics.
         </p>
       </div>
 
@@ -217,6 +203,7 @@ export function SettingsView({
 
       {/* 2. Login & Security (Firebase Auth) */}
       <section className="paper-card rounded-[2rem] p-5 sm:p-7 space-y-5">
+        {/* Login & Security description */}
         <div>
           <h2 className="flex items-center gap-2 font-serif text-2xl font-medium">
             <ShieldCheck className="h-5 w-5 text-[#6C7058]" />
@@ -224,8 +211,8 @@ export function SettingsView({
           </h2>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
             {user.isDemo
-              ? 'You are currently exploring in Demo Mode. Sign out to log in with your Firebase account.'
-              : 'Your sign-in credentials, OTP verification, and password resets are handled by Firebase Authentication.'}
+              ? 'You are currently exploring in Demo Mode. Sign out to sign in with Google, Gmail OTP, or Email & Password.'
+              : 'Your account uses email-first sign-in (Google, Gmail OTP, or Email & Password). No phone number is required.'}
           </p>
         </div>
 
@@ -236,7 +223,7 @@ export function SettingsView({
             <div className="min-w-0">
               <p className="text-xs font-medium text-[var(--text-primary)]">Email address</p>
               <p className="truncate text-xs text-[var(--text-secondary)]">
-                {emailDisplay || 'Not linked (signed in with phone OTP)'}
+                {emailDisplay || 'Not linked'}
               </p>
             </div>
           </div>
@@ -246,7 +233,7 @@ export function SettingsView({
                 <CheckCircle2 className="h-3 w-3" />
                 Verified
               </span>
-            ) : (
+            ) : fbUser ? (
               <button
                 type="button"
                 disabled={busyAction === 'verify-email'}
@@ -255,68 +242,7 @@ export function SettingsView({
               >
                 {busyAction === 'verify-email' ? 'Sending…' : 'Send verification email'}
               </button>
-            )
-          )}
-        </div>
-
-        {/* Phone OTP Row */}
-        <div className="stationery-inset space-y-3 rounded-2xl p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <Smartphone className="h-4 w-4 shrink-0 text-[#A96B63]" />
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-[var(--text-primary)]">Phone number (OTP)</p>
-                <p className="truncate font-mono text-xs text-[var(--text-secondary)]">
-                  {phoneDisplay || 'No phone number verified yet'}
-                </p>
-              </div>
-            </div>
-            {isPhoneVerified && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#8B8E76]/20 px-3 py-1 text-[11px] font-medium text-[#5A5F47] dark:text-[#D5D9C3]">
-                <CheckCircle2 className="h-3 w-3" />
-                OTP Verified
-              </span>
-            )}
-          </div>
-
-          {!user.isDemo && !isPhoneVerified && fbUser && (
-            !otpSent ? (
-              <form onSubmit={handleSendPhoneOtp} className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  type="tel"
-                  value={phoneInput}
-                  onChange={(e) => setPhoneInput(e.target.value)}
-                  placeholder="+919876543210"
-                  className="flex-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-mono"
-                />
-                <button
-                  type="submit"
-                  disabled={busyAction === 'send-otp'}
-                  className="rounded-full bg-[#684637] px-4 py-2 text-xs font-medium text-[#FBF1E6] disabled:opacity-50 cursor-pointer"
-                >
-                  {busyAction === 'send-otp' ? 'Sending OTP…' : 'Verify via OTP'}
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={handleVerifyPhoneOtp} className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="Enter 6-digit OTP"
-                  className="flex-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-mono tracking-[0.25em]"
-                />
-                <button
-                  type="submit"
-                  disabled={busyAction === 'verify-otp' || otpCode.length < 6}
-                  className="rounded-full bg-[#A96B63] px-4 py-2 text-xs font-medium text-[#FCF4EC] disabled:opacity-50 cursor-pointer"
-                >
-                  {busyAction === 'verify-otp' ? 'Verifying…' : 'Confirm OTP'}
-                </button>
-              </form>
-            )
+            ) : null
           )}
         </div>
 
@@ -408,6 +334,119 @@ export function SettingsView({
             <span>Open Safety</span>
           </button>
         </div>
+      </section>
+
+      {/* 3b. Voice Playback Preferences & Sarvam AI Diagnostics */}
+      <section className="paper-card rounded-[2rem] p-5 sm:p-7 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 font-serif text-2xl font-medium">
+              <Activity className="h-5 w-5 text-[#A96B63]" />
+              <span>Sarvam AI Diagnostics &amp; Voice Style</span>
+            </h2>
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
+              Live server status for every voice-first capability (API key stays strictly server-side).
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={diagLoading}
+            onClick={loadDiagnostics}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] px-3.5 py-1.5 text-xs font-medium hover:bg-[var(--bg-well)] disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`h-3 w-3 ${diagLoading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        {/* Preferred Bulbul TTS Voice & Speed */}
+        <div className="stationery-inset flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4 text-xs">
+          <div className="flex items-center gap-2.5">
+            <Volume2 className="h-4 w-4 text-[#A96B63]" />
+            <div>
+              <p className="font-medium text-[var(--text-primary)]">Default Bulbul voice &amp; playback speed</p>
+              <p className="text-[var(--text-secondary)]">
+                Used in Hands-Free Discovery, voice letter playback, and Read This Thread Aloud.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={bulbulVoice}
+              onChange={(e) => handleVoicePrefChange(e.target.value)}
+              aria-label="Default Bulbul voice"
+              className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs"
+            >
+              {BULBUL_VOICES.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label} — {v.tone}
+                </option>
+              ))}
+            </select>
+            <div className="inline-flex rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+              {[0.85, 1, 1.25].map((speed) => (
+                <button
+                  key={speed}
+                  type="button"
+                  onClick={() => handlePacePrefChange(speed)}
+                  className={`rounded-full px-2.5 py-1 font-mono text-[11px] cursor-pointer ${
+                    bulbulPace === speed
+                      ? 'bg-[#684637] text-[#FBF1E6]'
+                      : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {speed}x
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {diagError && (
+          <p className="rounded-2xl border border-[#A96B63]/40 bg-[#A96B63]/10 p-3 text-xs text-[var(--text-primary)]">
+            {diagError}
+          </p>
+        )}
+
+        {diagnostics && (
+          <div className="space-y-3">
+            {!diagnostics.configured && (
+              <div className="flex items-start gap-2.5 rounded-2xl border border-[#A96B63]/45 bg-[#A96B63]/10 p-3.5 text-xs">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#A96B63]" />
+                <p className="leading-relaxed text-[var(--text-primary)]">
+                  {diagnostics.note || 'SARVAM_API_KEY is not configured on the server yet. Demo sample voices and transcripts remain playable while live Sarvam AI actions show clear fallback notices.'}
+                </p>
+              </div>
+            )}
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {diagnostics.capabilities.map((cap) => (
+                <div
+                  key={cap.id}
+                  className="stationery-inset rounded-2xl p-3.5 space-y-1.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-[var(--text-primary)]">{cap.label}</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                        cap.configured
+                          ? 'bg-[#8B8E76]/20 text-[#5A5F47] dark:text-[#D5D9C3]'
+                          : 'bg-[#A96B63]/16 text-[#91554D] dark:text-[#F0C7C0]'
+                      }`}
+                    >
+                      {cap.configured ? 'Active' : 'Needs key'}
+                    </span>
+                  </div>
+                  <p className="font-mono text-[10px] text-[var(--text-muted)]">
+                    {cap.model} · timeout {cap.timeoutSec}s
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    {cap.purpose}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 4. Session / Logout */}

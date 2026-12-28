@@ -46,6 +46,46 @@ export interface VoiceTag {
   confidenceNote?: string;
 }
 
+export interface VoiceVibeScores {
+  warmth: number; // 0..100
+  humor: number; // 0..100
+  pacing: number; // 0..100 (calm..brisk)
+  energy: number; // 0..100
+}
+
+export interface VoiceSafetyInfo {
+  status: 'verified' | 'flagged' | 'pending' | 'demo';
+  clarity: 'clear' | 'moderate' | 'noisy';
+  prismChecked: boolean;
+  label: string;
+  note?: string;
+}
+
+export interface VoiceCompatibilityInsight {
+  score: number; // 0..100
+  reason: string;
+  highlights: string[];
+  pacingMatch: 'Aligned' | 'Complementary' | 'Distinct';
+  energyMatch: 'Aligned' | 'Complementary' | 'Distinct';
+  model: string;
+}
+
+export interface SarvamCapabilityStatus {
+  id: 'stt' | 'tts' | 'translate' | 'llm105b' | 'prism';
+  label: string;
+  model: string;
+  configured: boolean;
+  timeoutSec: number;
+  purpose: string;
+}
+
+export interface SarvamDiagnostics {
+  configured: boolean;
+  required: boolean;
+  capabilities: SarvamCapabilityStatus[];
+  note: string;
+}
+
 export interface VoiceRecording {
   id: string;
   userId: string;
@@ -59,6 +99,8 @@ export interface VoiceRecording {
   detectedLanguage?: string;
   speakingRateWpm?: number;
   speechMetrics?: SpeechMetrics;
+  vibeScores?: VoiceVibeScores;
+  safety?: VoiceSafetyInfo;
   feedback?: string;
   feedbackList?: string[];
   sourceModel?: string;
@@ -235,6 +277,13 @@ export interface Message {
   senderId: string;
   kind: 'text' | 'voice';
   text: string;
+  transcript?: string;
+  detectedLanguage?: string;
+  translatedText?: string;
+  translatedLanguage?: string;
+  safety?: VoiceSafetyInfo;
+  isChemistryRound?: boolean;
+  chemistryPrompt?: string;
   voiceRecordingId?: string;
   voiceAudioUrl?: string;
   voiceDurationSec?: number;
@@ -502,3 +551,37 @@ export const COMMUNICATION_PREFS: string[] = [
   'Short voice notes',
   'Long evening letters',
 ];
+
+export interface BulbulVoiceOption {
+  id: string;
+  label: string;
+  tone: string;
+}
+
+export const BULBUL_VOICES: BulbulVoiceOption[] = [
+  { id: 'anushka', label: 'Anushka', tone: 'Warm & clear' },
+  { id: 'abhilash', label: 'Abhilash', tone: 'Calm & steady' },
+  { id: 'manisha', label: 'Manisha', tone: 'Gentle & expressive' },
+  { id: 'vidya', label: 'Vidya', tone: 'Poised & bright' },
+  { id: 'arya', label: 'Arya', tone: 'Friendly & natural' },
+  { id: 'karun', label: 'Karun', tone: 'Deep & thoughtful' },
+];
+
+export const SPOKEN_ONBOARDING_PROMPTS: RecordingPromptOption[] = [
+  {
+    id: 'onb_sunday',
+    title: 'Walk me through your favorite slow Sunday',
+    hint: 'Speak freely in English, Hinglish, Kanglish, Tanglish, or your home language.',
+  },
+  {
+    id: 'onb_spark',
+    title: 'What topic instantly lights you up?',
+    hint: 'Mention books, music, cooking, places, or quirky hobbies you love.',
+  },
+  {
+    id: 'onb_connection',
+    title: 'What kind of connection feels like home?',
+    hint: 'Share how you like to communicate and what makes you laugh.',
+  },
+];
+

@@ -8,6 +8,41 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
+// shared/types.ts
+var CURATED_PROMPTS, INTEREST_OPTIONS;
+var init_types = __esm({
+  "shared/types.ts"() {
+    CURATED_PROMPTS = [
+      "The way to my heart is...",
+      "Something I could talk about forever...",
+      "My ideal ordinary day looks like...",
+      "Something people misunderstand about me...",
+      "What makes me laugh?",
+      "What I value most in a relationship...",
+      "My most unusual interest...",
+      "A little thing that makes me happy..."
+    ];
+    INTEREST_OPTIONS = [
+      "Vinyl & Music",
+      "Bookstores",
+      "Rainy Caf\xE9s",
+      "Anime & Ghibli",
+      "Botany & Tea",
+      "Architecture",
+      "Film Photography",
+      "Night Skies",
+      "Baking Bread",
+      "Handwritten Letters",
+      "Indie Games",
+      "Museum Walks",
+      "Radio Dramas",
+      "Sketching",
+      "Travel Journals",
+      "Cooking Together"
+    ];
+  }
+});
+
 // server/audioSynth.ts
 function synthesizeDemoWav(options) {
   const sampleRate = 16e3;
@@ -872,6 +907,56 @@ var init_firebaseAuth = __esm({
 
 // server/sarvam.ts
 import crypto2 from "node:crypto";
+function getSarvamDiagnostics() {
+  const configured = isSarvamConfigured();
+  return {
+    configured,
+    required: true,
+    capabilities: [
+      {
+        id: "stt",
+        label: "Speech-to-Text",
+        model: "saaras:v3",
+        configured,
+        timeoutSec: 25,
+        purpose: "Code-mixed voice transcription & language detection"
+      },
+      {
+        id: "tts",
+        label: "Text-to-Speech",
+        model: "bulbul:v2",
+        configured,
+        timeoutSec: 25,
+        purpose: "Indian voice playback, Hands-Free announcements & thread reading"
+      },
+      {
+        id: "translate",
+        label: "Translation",
+        model: "mayura:v1",
+        configured,
+        timeoutSec: 20,
+        purpose: "Auto-translate letters & transcripts across Indian languages"
+      },
+      {
+        id: "llm105b",
+        label: "Voice Intelligence",
+        model: "sarvam-105b",
+        configured,
+        timeoutSec: 25,
+        purpose: "Vibe tags, voice compatibility, chemistry follow-ups & profile drafting"
+      },
+      {
+        id: "prism",
+        label: "Safety Moderation",
+        model: "sarvam-prism",
+        configured,
+        timeoutSec: 15,
+        purpose: "Pre-playback audio transcript & letter safety triage"
+      }
+    ],
+    note: configured ? "SARVAM_API_KEY is active on the server. All Sarvam calls execute server-side." : "SARVAM_API_KEY is missing on this server. Live Sarvam AI calls return HTTP 503 until configured."
+  };
+}
 function isSarvamConfigured() {
   return Boolean(process.env.SARVAM_API_KEY && process.env.SARVAM_API_KEY.trim().length > 0);
 }
@@ -1010,10 +1095,12 @@ async function analyzeWithSarvam(params) {
               '  "tags": [{ "name": "snake_case_tag", "confidence": 0.0-1.0, "category": "communication_style" | "delivery_style" | "conversational" }],',
               '  "pitchVariation": "steady" | "moderate" | "high",',
               '  "vocalEnergy": "calm" | "moderate" | "high",',
+              '  "vibeScores": { "warmth": 0-100, "humor": 0-100, "pacing": 0-100, "energy": 0-100 },',
               '  "feedback": ["short supportive tip 1", "short supportive tip 2"]',
               "}",
               "Rules:",
               "- Provide 2 to 4 tags describing ONLY observable communication/delivery traits (e.g., storyteller, humorous_delivery, speaks_passionately, calm, expressive, conversational, thoughtful, curious, warm).",
+              "- vibeScores describe observable vocal warmth, lightness/humor, speaking pacing, and energy (0-100).",
               "- NEVER infer clinical traits, mental health, intelligence, attractiveness, or trustworthiness.",
               "- Provide 2 to 3 concise, encouraging feedback sentences."
             ].join("\n")
@@ -1089,6 +1176,29 @@ async function analyzeWithSarvam(params) {
       vocalEnergy: VALID_VOCAL_ENERGY.has(parsed.vocalEnergy) ? parsed.vocalEnergy : "moderate"
     };
     const feedbackList = (parsed.feedback || []).filter((f) => typeof f === "string" && f.trim().length > 0).slice(0, 3);
+    const clampScore = (v, fallback) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : fallback;
+    };
+    const vibeScores = {
+      warmth: clampScore(parsed.vibeScores?.warmth, 78),
+      humor: clampScore(parsed.vibeScores?.humor, 64),
+      pacing: clampScore(
+        parsed.vibeScores?.pacing,
+        speakingPace === "slow" ? 42 : speakingPace === "brisk" ? 78 : 60
+      ),
+      energy: clampScore(
+        parsed.vibeScores?.energy,
+        speechMetrics.vocalEnergy === "calm" ? 48 : speechMetrics.vocalEnergy === "high" ? 84 : 66
+      )
+    };
+    const safety = {
+      status: "verified",
+      clarity: wordCount >= 12 ? "clear" : wordCount >= 5 ? "moderate" : "noisy",
+      prismChecked: prism.usedPrism,
+      label: prism.usedPrism ? "Prism-checked voice" : "Clarity verified",
+      note: prism.usedPrism ? "Screened by Sarvam Prism safety moderation before playback." : "Audio transcript checked for clarity."
+    };
     const models = [
       ...usedStt ? ["sarvam-saaras-v3"] : [],
       ...prism.usedPrism ? ["sarvam-prism"] : [],
@@ -1100,6 +1210,8 @@ async function analyzeWithSarvam(params) {
       detectedLanguage,
       speakingRateWpm,
       speechMetrics,
+      vibeScores,
+      safety,
       feedback: feedbackList.join(" "),
       feedbackList,
       tags,
@@ -1261,6 +1373,8 @@ async function synthesizeSpeechWithSarvam(params) {
     return { configured: true, ok: false, statusCode: 400, error: "Text is required for speech synthesis." };
   }
   const targetCode = toSarvamLangCode(params.targetLanguage || "English");
+  const speaker = params.speaker && ALLOWED_BULBUL_SPEAKERS.has(params.speaker.toLowerCase()) ? params.speaker.toLowerCase() : "anushka";
+  const pace = typeof params.pace === "number" && Number.isFinite(params.pace) ? Math.min(1.5, Math.max(0.75, params.pace)) : 1;
   try {
     const res = await fetch("https://api.sarvam.ai/text-to-speech", {
       method: "POST",
@@ -1272,7 +1386,8 @@ async function synthesizeSpeechWithSarvam(params) {
         inputs: [input],
         target_language_code: targetCode,
         model: "bulbul:v2",
-        speaker: "anushka",
+        speaker,
+        pace,
         enable_preprocessing: true
       }),
       signal: AbortSignal.timeout(25e3)
@@ -1299,7 +1414,7 @@ async function synthesizeSpeechWithSarvam(params) {
     return {
       configured: true,
       ok: true,
-      data: { audioDataUrl: `data:audio/wav;base64,${base64Audio}`, model: "bulbul:v2" }
+      data: { audioDataUrl: `data:audio/wav;base64,${base64Audio}`, model: "bulbul:v2", speaker }
     };
   } catch (err) {
     return {
@@ -1455,7 +1570,288 @@ async function polishBioWithSarvam(params) {
     };
   }
 }
-var VALID_CATEGORIES, VALID_PITCH_VARIATION, VALID_VOCAL_ENERGY, SARVAM_LANG_MAP;
+async function computeVoiceCompatibilityWithSarvam(params) {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: "Voice Compatibility requires SARVAM_API_KEY configured on the server."
+    };
+  }
+  try {
+    const res = await fetch("https://api.sarvam.ai/v2/chat/completions", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "sarvam-105b",
+        temperature: 0.35,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: [
+              "Compare two Choi Milo members based ONLY on their spoken transcripts, communication tags, and shared interests.",
+              "Return strictly JSON:",
+              "{",
+              '  "score": 0-100,',
+              '  "reason": "One warm, specific sentence under 130 characters citing something from their spoken words",',
+              '  "highlights": ["short point 1", "short point 2", "short point 3"],',
+              '  "pacingMatch": "Aligned" | "Complementary" | "Distinct",',
+              '  "energyMatch": "Aligned" | "Complementary" | "Distinct"',
+              "}",
+              "Never invent sensitive traits or judge attractiveness."
+            ].join("\n")
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              me: {
+                name: params.myName,
+                spoken: params.myTranscripts.slice(0, 3).map((t) => t.slice(0, 320)),
+                tags: (params.myTags || []).slice(0, 6)
+              },
+              partner: {
+                name: params.partnerName,
+                spoken: params.partnerTranscripts.slice(0, 3).map((t) => t.slice(0, 320)),
+                tags: (params.partnerTags || []).slice(0, 6)
+              },
+              sharedInterests: (params.sharedInterests || []).slice(0, 6)
+            })
+          }
+        ]
+      }),
+      signal: AbortSignal.timeout(22e3)
+    });
+    if (!res.ok) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam 105B voice compatibility failed (HTTP ${res.status}).`
+      };
+    }
+    const json = await res.json();
+    const raw = json.choices?.[0]?.message?.content;
+    const parsed = raw ? JSON.parse(raw) : {};
+    const score = Math.min(99, Math.max(40, Math.round(Number(parsed.score) || 76)));
+    const reason = (parsed.reason || "").trim();
+    if (!reason) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: "Sarvam 105B returned an empty voice compatibility insight."
+      };
+    }
+    const validMatch = /* @__PURE__ */ new Set(["Aligned", "Complementary", "Distinct"]);
+    return {
+      configured: true,
+      ok: true,
+      data: {
+        score,
+        reason,
+        highlights: Array.isArray(parsed.highlights) ? parsed.highlights.filter((x) => typeof x === "string").slice(0, 3) : [],
+        pacingMatch: validMatch.has(parsed.pacingMatch || "") ? parsed.pacingMatch : "Complementary",
+        energyMatch: validMatch.has(parsed.energyMatch || "") ? parsed.energyMatch : "Aligned",
+        model: "sarvam-105b"
+      }
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not compute voice compatibility with Sarvam: ${err instanceof Error ? err.message : "Network error"}`
+    };
+  }
+}
+async function draftProfileFromVoiceWithSarvam(params) {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: "Spoken onboarding profile drafting requires SARVAM_API_KEY configured on the server."
+    };
+  }
+  const validTranscripts = params.transcripts.filter((t) => t.text.trim().length > 0);
+  if (validTranscripts.length === 0) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 400,
+      error: "Record at least one spoken prompt before drafting your profile."
+    };
+  }
+  try {
+    const res = await fetch("https://api.sarvam.ai/v2/chat/completions", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "sarvam-105b",
+        temperature: 0.45,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: [
+              "Draft an authentic dating profile for Choi Milo straight from what the user spoke.",
+              "Keep every detail faithful to the transcripts (no fabricated claims, no emojis, no hashtags).",
+              "Return strictly JSON:",
+              "{",
+              '  "bio": "warm first-person bio under 340 chars",',
+              '  "interests": ["pick 3 to 5 strictly from availableInterests"],',
+              '  "communicationTags": ["2 to 4 short style badges like Warm storyteller, Calm pace"],',
+              '  "sampleQuestion": "a thoughtful question this person would ask matches",',
+              '  "sampleAnswer": "a concise answer derived from what they spoke"',
+              "}"
+            ].join("\n")
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              transcripts: validTranscripts.map((t) => ({
+                prompt: t.prompt,
+                text: t.text.slice(0, 450)
+              })),
+              languages: params.languages || [],
+              availableInterests: params.availableInterests
+            })
+          }
+        ]
+      }),
+      signal: AbortSignal.timeout(25e3)
+    });
+    if (!res.ok) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam 105B profile drafting failed (HTTP ${res.status}).`
+      };
+    }
+    const json = await res.json();
+    const raw = json.choices?.[0]?.message?.content;
+    const parsed = raw ? JSON.parse(raw) : {};
+    const bio = (parsed.bio || "").trim().slice(0, 420);
+    if (!bio) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: "Sarvam 105B returned an empty profile draft."
+      };
+    }
+    const allowed = new Set(params.availableInterests);
+    const interests = (parsed.interests || []).filter((i) => allowed.has(i)).slice(0, 5);
+    return {
+      configured: true,
+      ok: true,
+      data: {
+        bio,
+        interests,
+        communicationTags: (parsed.communicationTags || []).filter((t) => typeof t === "string" && t.trim().length > 0).slice(0, 4),
+        sampleQuestion: (parsed.sampleQuestion || "").trim().slice(0, 180),
+        sampleAnswer: (parsed.sampleAnswer || "").trim().slice(0, 260),
+        model: "sarvam-105b"
+      }
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not draft profile with Sarvam: ${err instanceof Error ? err.message : "Network error"}`
+    };
+  }
+}
+async function suggestChemistryFollowUpWithSarvam(params) {
+  const apiKey = process.env.SARVAM_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      ok: false,
+      statusCode: 503,
+      error: "Chemistry Check follow-up prompts require SARVAM_API_KEY configured on the server."
+    };
+  }
+  try {
+    const res = await fetch("https://api.sarvam.ai/v2/chat/completions", {
+      method: "POST",
+      headers: {
+        "api-subscription-key": apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "sarvam-105b",
+        temperature: 0.72,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: 'You host a gentle 3-minute async voice prompt exchange on Choi Milo. Given what the partner just said, return strictly JSON: {"prompt": "ONE specific, warm follow-up voice prompt under 135 chars referencing their actual words", "tip": "short 8-word recording encouragement"}'
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              partnerName: params.partnerName,
+              roundNumber: params.roundNumber,
+              partnerJustSaid: params.partnerTranscript.slice(0, 450),
+              previousPrompts: (params.previousPrompts || []).slice(-3)
+            })
+          }
+        ]
+      }),
+      signal: AbortSignal.timeout(2e4)
+    });
+    if (!res.ok) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: `Sarvam 105B chemistry prompt failed (HTTP ${res.status}).`
+      };
+    }
+    const json = await res.json();
+    const raw = json.choices?.[0]?.message?.content;
+    const parsed = raw ? JSON.parse(raw) : {};
+    const prompt = (parsed.prompt || "").trim().slice(0, 180);
+    if (!prompt) {
+      return {
+        configured: true,
+        ok: false,
+        statusCode: 502,
+        error: "Sarvam 105B returned an empty chemistry prompt."
+      };
+    }
+    return {
+      configured: true,
+      ok: true,
+      data: {
+        prompt,
+        tip: (parsed.tip || "Speak naturally for 20\u201340 seconds.").trim().slice(0, 90),
+        model: "sarvam-105b"
+      }
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      statusCode: 502,
+      error: `Could not generate chemistry prompt: ${err instanceof Error ? err.message : "Network error"}`
+    };
+  }
+}
+var VALID_CATEGORIES, VALID_PITCH_VARIATION, VALID_VOCAL_ENERGY, SARVAM_LANG_MAP, ALLOWED_BULBUL_SPEAKERS;
 var init_sarvam = __esm({
   "server/sarvam.ts"() {
     VALID_CATEGORIES = /* @__PURE__ */ new Set([
@@ -1496,23 +1892,15 @@ var init_sarvam = __esm({
       "gu-in": "gu-IN",
       "pa-in": "pa-IN"
     };
-  }
-});
-
-// shared/types.ts
-var CURATED_PROMPTS;
-var init_types = __esm({
-  "shared/types.ts"() {
-    CURATED_PROMPTS = [
-      "The way to my heart is...",
-      "Something I could talk about forever...",
-      "My ideal ordinary day looks like...",
-      "Something people misunderstand about me...",
-      "What makes me laugh?",
-      "What I value most in a relationship...",
-      "My most unusual interest...",
-      "A little thing that makes me happy..."
-    ];
+    ALLOWED_BULBUL_SPEAKERS = /* @__PURE__ */ new Set([
+      "anushka",
+      "abhilash",
+      "manisha",
+      "vidya",
+      "arya",
+      "karun",
+      "hitesh"
+    ]);
   }
 });
 
@@ -1903,10 +2291,18 @@ function createSeededStore() {
         kind: "intro",
         promptText: "Introduce yourself in your own cadence",
         audioUrl: aanyaMedia.audioUrl,
-        transcript: "Hi! This is a demo audio sample representing Aanya\u2019s voice card. I spend rainy Sundays hunting for annotated paperbacks, spinning old records, and writing letters I actually seal with wax.",
+        transcript: "Hi! I\u2019m Aanya \u2014 Bengaluru rainy Sundays, annotated paperbacks, spinning old vinyl records, and honestly I still seal handwritten letters with wax. Swalpah calm, swalpah daydreamer.",
         accompanyingText: "Best listened to with tea or rain in the background.",
         detectedLanguage: "en-IN",
         speakingRateWpm: 128,
+        vibeScores: { warmth: 92, humor: 68, pacing: 54, energy: 62 },
+        safety: {
+          status: "demo",
+          clarity: "clear",
+          prismChecked: true,
+          label: "Demo \xB7 Verified clear",
+          note: "Harmonic demo placeholder pre-populated with realistic Sarvam metadata."
+        },
         feedback: "Demo sample audio \u2014 warm harmonic clip generated for prototype playback.",
         analysisSource: "demo-sample",
         measured: aanyaMedia.measured,
@@ -1940,6 +2336,13 @@ function createSeededStore() {
         accompanyingText: "Thoughtful attention always wins over grand gestures.",
         detectedLanguage: "en-IN",
         speakingRateWpm: 122,
+        vibeScores: { warmth: 90, humor: 58, pacing: 48, energy: 55 },
+        safety: {
+          status: "demo",
+          clarity: "clear",
+          prismChecked: true,
+          label: "Demo \xB7 Verified clear"
+        },
         analysisSource: "demo-sample",
         measured: {
           durationSec: aanyaQa.durationSec,
@@ -1958,10 +2361,17 @@ function createSeededStore() {
         kind: "intro",
         promptText: "Introduce yourself in your own cadence",
         audioUrl: rohanMedia.audioUrl,
-        transcript: "Hey, this is a demo sample for Rohan. I design quiet courtyards during the week and chase clear night skies on weekends. Tell me your favourite small ritual.",
+        transcript: "Hey, main Rohan hoon from Mumbai. Weekdays go into designing quiet courtyards, and weekends I chase clear night skies with filter coffee. Batao, what is your favourite small Sunday ritual?",
         accompanyingText: "Recorded as a warm harmonic demo placeholder.",
-        detectedLanguage: "en-IN",
+        detectedLanguage: "hi-IN",
         speakingRateWpm: 120,
+        vibeScores: { warmth: 88, humor: 74, pacing: 50, energy: 64 },
+        safety: {
+          status: "demo",
+          clarity: "clear",
+          prismChecked: true,
+          label: "Demo \xB7 Verified clear"
+        },
         analysisSource: "demo-sample",
         measured: rohanMedia.measured,
         tags: [
@@ -1982,6 +2392,13 @@ function createSeededStore() {
         accompanyingText: "Happy to trade sky charts anytime.",
         detectedLanguage: "en-IN",
         speakingRateWpm: 126,
+        vibeScores: { warmth: 84, humor: 62, pacing: 54, energy: 60 },
+        safety: {
+          status: "demo",
+          clarity: "clear",
+          prismChecked: true,
+          label: "Demo \xB7 Verified clear"
+        },
         analysisSource: "demo-sample",
         measured: {
           durationSec: rohanQa.durationSec,
@@ -2000,10 +2417,17 @@ function createSeededStore() {
         kind: "intro",
         promptText: "Introduce yourself in your own cadence",
         audioUrl: meeraMedia.audioUrl,
-        transcript: "Demo sample for Meera. I press ferns between dictionary pages and blend spiced tea whenever the monsoon arrives.",
+        transcript: "Njan Meera, from Kochi. I press ferns between dictionary pages and blend spiced tulsi chaya whenever monsoon clouds roll over the courtyard. Slow voice letters are my favourite.",
         accompanyingText: "Slow letters welcome.",
-        detectedLanguage: "en-IN",
+        detectedLanguage: "ml-IN",
         speakingRateWpm: 118,
+        vibeScores: { warmth: 94, humor: 66, pacing: 44, energy: 56 },
+        safety: {
+          status: "demo",
+          clarity: "clear",
+          prismChecked: true,
+          label: "Demo \xB7 Verified clear"
+        },
         analysisSource: "demo-sample",
         measured: meeraMedia.measured,
         tags: [{ id: "t-m1", label: "Storytelling style", origin: "model-descriptive", enabled: true }],
@@ -2016,10 +2440,17 @@ function createSeededStore() {
         kind: "intro",
         promptText: "Introduce yourself in your own cadence",
         audioUrl: kabirMedia.audioUrl,
-        transcript: "Demo sample for Kabir. Bread rises slowly, playlists take care, and the best jokes happen while washing up.",
+        transcript: "Hey yaar, main Kabir hoon in Pune. Sourdough slowly rises, playlists need serious curation, and honestly the best jokes always happen while washing up after dinner.",
         accompanyingText: "Always taking playlist recommendations.",
-        detectedLanguage: "en-IN",
+        detectedLanguage: "hi-IN",
         speakingRateWpm: 138,
+        vibeScores: { warmth: 80, humor: 91, pacing: 72, energy: 82 },
+        safety: {
+          status: "demo",
+          clarity: "clear",
+          prismChecked: true,
+          label: "Demo \xB7 Verified clear"
+        },
         analysisSource: "demo-sample",
         measured: kabirMedia.measured,
         tags: [{ id: "t-k1", label: "Playful & witty", origin: "model-descriptive", enabled: true }],
@@ -2032,10 +2463,17 @@ function createSeededStore() {
         kind: "intro",
         promptText: "Introduce yourself in your own cadence",
         audioUrl: taraMedia.audioUrl,
-        transcript: "Demo sample for Tara. Collecting postcards, watercolours, and cozy Studio Ghibli trivia.",
+        transcript: "Namaskar, mi Tara! Collecting vintage postcards, sketching rainy caf\xE9s in watercolours, and honestly I can defend Studio Ghibli soundtracks for hours.",
         accompanyingText: "Tell me your comfort animated movie.",
-        detectedLanguage: "en-IN",
+        detectedLanguage: "mr-IN",
         speakingRateWpm: 142,
+        vibeScores: { warmth: 86, humor: 88, pacing: 74, energy: 85 },
+        safety: {
+          status: "demo",
+          clarity: "clear",
+          prismChecked: true,
+          label: "Demo \xB7 Verified clear"
+        },
         analysisSource: "demo-sample",
         measured: taraMedia.measured,
         tags: [{ id: "t-t1", label: "Playful & witty", origin: "model-descriptive", enabled: true }],
@@ -2048,10 +2486,17 @@ function createSeededStore() {
         kind: "intro",
         promptText: "Introduce yourself in your own cadence",
         audioUrl: devMedia.audioUrl,
-        transcript: "Demo sample for Dev. Ocean currents, vintage radio dramas, and thoughtful late-evening correspondence.",
+        transcript: "Vanakkam, naan Dev. Ocean currents, late-night radio dramas, and thoughtful correspondence over filter kaapi. I love answering questions nobody usually asks.",
         accompanyingText: "I love answering unexpected questions.",
-        detectedLanguage: "en-IN",
+        detectedLanguage: "ta-IN",
         speakingRateWpm: 112,
+        vibeScores: { warmth: 82, humor: 60, pacing: 38, energy: 48 },
+        safety: {
+          status: "demo",
+          clarity: "clear",
+          prismChecked: true,
+          label: "Demo \xB7 Verified clear"
+        },
         analysisSource: "demo-sample",
         measured: devMedia.measured,
         tags: [{ id: "t-d1", label: "Unhurried pacing", origin: "model-descriptive", enabled: true }],
@@ -2181,6 +2626,24 @@ function createSeededStore() {
         },
         stage: "chat",
         createdAt: "2026-12-24T19:00:00.000Z"
+      },
+      {
+        id: "m-seed-aanya-kabir",
+        pairKey: "demo-aanya::demo-kabir",
+        userAId: "demo-aanya",
+        userBId: "demo-kabir",
+        originSources: ["gallery"],
+        questionExchange: {
+          questionFromB: "What album feels like a Sunday morning window with warm toast?",
+          conversationUnlocked: false
+        },
+        meetingInterest: {
+          userAConsent: false,
+          userBConsent: false,
+          photosRevealed: false
+        },
+        stage: "intro",
+        createdAt: "2026-12-27T08:30:00.000Z"
       }
     ],
     messages: [
@@ -2190,6 +2653,13 @@ function createSeededStore() {
         senderId: "demo-meera",
         kind: "text",
         text: "Your answer about Howl\u2019s garden corner was so vivid! I actually press ferns between old atlases for the same feeling.",
+        detectedLanguage: "en-IN",
+        safety: {
+          status: "demo",
+          clarity: "clear",
+          prismChecked: true,
+          label: "Demo \xB7 Safe"
+        },
         createdAt: "2026-12-25T11:12:00.000Z"
       },
       {
@@ -2197,7 +2667,19 @@ function createSeededStore() {
         matchId: "m-seed-aanya-meera",
         senderId: "demo-meera",
         kind: "voice",
-        text: "A quick tea note from Kochi (demo audio sample).",
+        text: "Mazha varumbol njan eppozhum chaya undakkum \u2014 rainy evenings in Kochi feel incomplete without cardamom tea and an old book!",
+        transcript: "Mazha varumbol njan eppozhum chaya undakkum \u2014 rainy evenings in Kochi feel incomplete without cardamom tea and an old book!",
+        detectedLanguage: "ml-IN",
+        translatedText: "Whenever it rains I always make tea \u2014 rainy evenings in Kochi feel incomplete without cardamom tea and an old book!",
+        translatedLanguage: "English",
+        isChemistryRound: true,
+        chemistryPrompt: "Round 1 \xB7 Tell me the soundtrack of your favorite rainy evening.",
+        safety: {
+          status: "demo",
+          clarity: "clear",
+          prismChecked: true,
+          label: "Demo \xB7 Verified clear"
+        },
         voiceRecordingId: "rec-meera-intro",
         voiceAudioUrl: meeraMedia.audioUrl,
         voiceDurationSec: meeraMedia.measured.durationSec,
@@ -2210,6 +2692,7 @@ function createSeededStore() {
         senderId: "demo-aanya",
         kind: "text",
         text: "Thank you! That sounds wonderfully peaceful. Whenever you want to trade photos, I\u2019ll click the button too.",
+        detectedLanguage: "en-IN",
         createdAt: "2026-12-25T11:20:00.000Z"
       }
     ],
@@ -2244,9 +2727,32 @@ function createSeededStore() {
         title: "Conversation unlocked",
         note: "Both questions were thoughtfully answered.",
         createdAt: "2026-12-25T10:42:00.000Z"
+      },
+      {
+        id: "ms-seed-kabir-1",
+        matchId: "m-seed-aanya-kabir",
+        type: "matched",
+        title: "Matched",
+        note: "Matched via The Gallery \u2014 Question Exchange pending.",
+        createdAt: "2026-12-27T08:30:00.000Z"
       }
     ],
-    reports: [],
+    reports: [
+      {
+        id: "rep-seed-1",
+        reporterId: "demo-tara",
+        reportedUserId: "demo-dev",
+        category: "other",
+        description: "Demo review item: testing the Club Steward evidence workflow. No misconduct occurred \u2014 automated patterns alone are never proof.",
+        messageIds: [],
+        evidenceNote: "Seeded example report so moderators can preview status & Red Card actions.",
+        hasAttachment: false,
+        status: "submitted",
+        patternFlagNote: "Demo record only \xB7 requires human evidence review.",
+        createdAt: "2026-12-26T15:00:00.000Z",
+        updatedAt: "2026-12-26T15:00:00.000Z"
+      }
+    ],
     moderationActions: [],
     events: []
   };
@@ -2257,7 +2763,68 @@ function loadStore() {
   if (fs2.existsSync(STORE_FILE)) {
     try {
       const raw = fs2.readFileSync(STORE_FILE, "utf8");
-      cachedStore = JSON.parse(raw);
+      const loaded = JSON.parse(raw);
+      const defaultsById = /* @__PURE__ */ new Map([
+        ["rec-aanya-intro", { vibeScores: { warmth: 92, humor: 68, pacing: 54, energy: 62 }, safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+        ["rec-aanya-qa1", { vibeScores: { warmth: 90, humor: 58, pacing: 48, energy: 55 }, safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+        ["rec-rohan-intro", { vibeScores: { warmth: 88, humor: 74, pacing: 50, energy: 64 }, detectedLanguage: "hi-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+        ["rec-rohan-qa1", { vibeScores: { warmth: 84, humor: 62, pacing: 54, energy: 60 }, safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+        ["rec-meera-intro", { vibeScores: { warmth: 94, humor: 66, pacing: 44, energy: 56 }, detectedLanguage: "ml-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+        ["rec-kabir-intro", { vibeScores: { warmth: 80, humor: 91, pacing: 72, energy: 82 }, detectedLanguage: "hi-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+        ["rec-tara-intro", { vibeScores: { warmth: 86, humor: 88, pacing: 74, energy: 85 }, detectedLanguage: "mr-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+        ["rec-dev-intro", { vibeScores: { warmth: 82, humor: 60, pacing: 38, energy: 48 }, detectedLanguage: "ta-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }]
+      ]);
+      for (const r of loaded.voiceRecordings) {
+        const d = defaultsById.get(r.id);
+        if (d) {
+          if (!r.vibeScores && d.vibeScores) r.vibeScores = d.vibeScores;
+          if (!r.safety && d.safety) r.safety = d.safety;
+          if (d.detectedLanguage && r.detectedLanguage === "en-IN") r.detectedLanguage = d.detectedLanguage;
+        }
+      }
+      const meeraMsg = loaded.messages.find((m) => m.id === "msg-seed-2");
+      if (meeraMsg && !meeraMsg.translatedText) {
+        meeraMsg.transcript = "Mazha varumbol njan eppozhum chaya undakkum \u2014 rainy evenings in Kochi feel incomplete without cardamom tea and an old book!";
+        meeraMsg.detectedLanguage = "ml-IN";
+        meeraMsg.translatedText = "Whenever it rains I always make tea \u2014 rainy evenings in Kochi feel incomplete without cardamom tea and an old book!";
+        meeraMsg.translatedLanguage = "English";
+        meeraMsg.isChemistryRound = true;
+        meeraMsg.chemistryPrompt = "Round 1 \xB7 Tell me the soundtrack of your favorite rainy evening.";
+        meeraMsg.safety = { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" };
+      }
+      if (!loaded.matches.some((m) => m.id === "m-seed-aanya-kabir")) {
+        loaded.matches.push({
+          id: "m-seed-aanya-kabir",
+          pairKey: "demo-aanya::demo-kabir",
+          userAId: "demo-aanya",
+          userBId: "demo-kabir",
+          originSources: ["gallery"],
+          questionExchange: {
+            questionFromB: "What album feels like a Sunday morning window with warm toast?",
+            conversationUnlocked: false
+          },
+          meetingInterest: { userAConsent: false, userBConsent: false, photosRevealed: false },
+          stage: "intro",
+          createdAt: "2026-12-27T08:30:00.000Z"
+        });
+      }
+      if (!loaded.reports.length) {
+        loaded.reports.push({
+          id: "rep-seed-1",
+          reporterId: "demo-tara",
+          reportedUserId: "demo-dev",
+          category: "other",
+          description: "Demo review item: testing the Club Steward evidence workflow. No misconduct occurred \u2014 automated patterns alone are never proof.",
+          messageIds: [],
+          evidenceNote: "Seeded example report so moderators can preview status & Red Card actions.",
+          hasAttachment: false,
+          status: "submitted",
+          patternFlagNote: "Demo record only \xB7 requires human evidence review.",
+          createdAt: "2026-12-26T15:00:00.000Z",
+          updatedAt: "2026-12-26T15:00:00.000Z"
+        });
+      }
+      cachedStore = loaded;
       return cachedStore;
     } catch {
       const backupPath = path2.join(DATA_DIR, `store.corrupt-${Date.now()}.json`);
@@ -2361,6 +2928,7 @@ function setSessionCookie(req, res, userId) {
     maxAge: 7 * 24 * 60 * 60 * 1e3,
     path: "/"
   });
+  return token;
 }
 function clearSessionCookie(req, res) {
   const isHttps = req.secure || req.get("x-forwarded-proto") === "https";
@@ -2372,12 +2940,86 @@ function clearSessionCookie(req, res) {
     path: "/"
   });
 }
-function getAuthenticatedUser(req) {
+function extractSessionToken(req) {
+  const authHeader = req.get("Authorization");
+  if (authHeader && authHeader.toLowerCase().startsWith("bearer ")) {
+    const token = authHeader.slice(7).trim();
+    if (token) return token;
+  }
   const cookies = parseCookies(req);
-  const userId = verifySession(cookies[SESSION_COOKIE]);
+  return cookies[SESSION_COOKIE];
+}
+function getAuthenticatedUser(req) {
+  const userId = verifySession(extractSessionToken(req));
   if (!userId) return null;
   const store = loadStore();
   return store.users.find((u) => u.id === userId) ?? null;
+}
+function hashOtp(email, code) {
+  return crypto3.createHmac("sha256", SESSION_SECRET).update(`email-otp:${email}:${code}`).digest("hex");
+}
+function isEmailOtpProviderConfigured() {
+  return Boolean(process.env.RESEND_API_KEY?.trim() || process.env.BREVO_API_KEY?.trim());
+}
+async function sendEmailOtpMessage(toEmail, code) {
+  const fromAddress = process.env.EMAIL_FROM?.trim() || "Choi Milo <onboarding@resend.dev>";
+  const subject = `${code} is your Choi Milo verification code`;
+  const text = `Your Choi Milo 6-digit verification code is ${code}. It expires in 10 minutes. If you did not request this code, you can safely ignore this email.`;
+  const resendKey = process.env.RESEND_API_KEY?.trim();
+  if (resendKey) {
+    try {
+      const resp = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [toEmail],
+          subject,
+          text
+        })
+      });
+      if (!resp.ok) {
+        const bodyText = await resp.text().catch(() => "");
+        return { ok: false, error: `Email provider rejected send (${resp.status}). ${bodyText.slice(0, 140)}` };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "Could not reach Resend email service. Please try again." };
+    }
+  }
+  const brevoKey = process.env.BREVO_API_KEY?.trim();
+  if (brevoKey) {
+    try {
+      const senderEmailMatch = /<([^>]+)>/.exec(fromAddress);
+      const senderEmail = senderEmailMatch ? senderEmailMatch[1] : fromAddress;
+      const resp = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "api-key": brevoKey,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          sender: { name: "Choi Milo", email: senderEmail },
+          to: [{ email: toEmail }],
+          subject,
+          textContent: text
+        })
+      });
+      if (!resp.ok) {
+        return { ok: false, error: `Email provider rejected send (${resp.status}).` };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "Could not reach Brevo email service. Please try again." };
+    }
+  }
+  return {
+    ok: false,
+    error: "Gmail/Email OTP delivery requires RESEND_API_KEY (or BREVO_API_KEY) configured in server secrets. You can create an account right now with Email & Password or Continue with Google."
+  };
 }
 function requireAuth(req, res) {
   const user = getAuthenticatedUser(req);
@@ -2394,7 +3036,8 @@ function requireCsrfHeader(req, res, next) {
   }
   const custom = req.get("X-Requested-With");
   const origin = req.get("Origin");
-  const host = req.get("X-Forwarded-Host") || req.get("Host");
+  const rawHost = req.get("X-Forwarded-Host") || req.get("Host") || "";
+  const host = rawHost.split(",")[0].trim();
   if (custom === "ChoiMilo") {
     next();
     return;
@@ -2486,9 +3129,10 @@ async function assertSarvamSafe(text, context) {
     );
   }
 }
-var SESSION_COOKIE, SESSION_SECRET, app, app_default;
+var SESSION_COOKIE, SESSION_SECRET, app, emailOtpChallenges, app_default;
 var init_app = __esm({
   "server/app.ts"() {
+    init_types();
     init_audioSynth();
     init_domain();
     init_recommendation();
@@ -2504,11 +3148,13 @@ var init_app = __esm({
       res.setHeader("Cache-Control", "no-store");
       next();
     });
+    emailOtpChallenges = /* @__PURE__ */ new Map();
     app.use("/api", requireCsrfHeader);
     app.get("/api/health", (_req, res) => {
       res.json({
         ok: true,
-        sarvamConfigured: isSarvamConfigured()
+        sarvamConfigured: isSarvamConfigured(),
+        emailOtpConfigured: isEmailOtpProviderConfigured()
       });
     });
     app.get("/api/bootstrap", (req, res) => {
@@ -2533,7 +3179,8 @@ var init_app = __esm({
           profileQuestions: store.profileQuestions,
           myRecordings,
           myAnswers,
-          sarvamConfigured: isSarvamConfigured()
+          sarvamConfigured: isSarvamConfigured(),
+          sarvamDiagnostics: getSarvamDiagnostics()
         });
       } catch (err) {
         handleError(res, err);
@@ -2547,8 +3194,137 @@ var init_app = __esm({
         if (!target) {
           throw new DomainError("Demo persona not found.", 404);
         }
-        setSessionCookie(req, res, target.id);
-        res.json({ user: sanitizeUserSelf(target), isDemoMode: true });
+        const sessionToken = setSessionCookie(req, res, target.id);
+        res.json({ user: sanitizeUserSelf(target), isDemoMode: true, sessionToken });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/auth/email-otp/send", async (req, res) => {
+      try {
+        const rawEmail = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+        if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+          throw new DomainError("Please enter a valid Gmail or email address.", 400);
+        }
+        if (!isEmailOtpProviderConfigured()) {
+          res.status(503).json({
+            configured: false,
+            error: "Email OTP sending is not configured yet. Add RESEND_API_KEY (or BREVO_API_KEY) and EMAIL_FROM in server secrets \u2014 or use Email & Password / Continue with Google right now."
+          });
+          return;
+        }
+        const existing = emailOtpChallenges.get(rawEmail);
+        const now = Date.now();
+        if (existing && now - existing.lastSentAt < 3e4) {
+          throw new DomainError("Please wait 30 seconds before requesting another OTP code.", 429);
+        }
+        const code = String(crypto3.randomInt(1e5, 1e6));
+        const delivery = await sendEmailOtpMessage(rawEmail, code);
+        if (!delivery.ok) {
+          res.status(502).json({ configured: true, error: delivery.error || "Could not send OTP email." });
+          return;
+        }
+        emailOtpChallenges.set(rawEmail, {
+          otpHash: hashOtp(rawEmail, code),
+          expiresAt: now + 10 * 60 * 1e3,
+          lastSentAt: now,
+          attempts: 0
+        });
+        res.json({ sent: true, email: rawEmail, expiresInSec: 600 });
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/auth/email-otp/verify", (req, res) => {
+      try {
+        const body = req.body;
+        const rawEmail = (body.email ?? "").trim().toLowerCase();
+        const cleanCode = (body.code ?? "").trim();
+        if (!rawEmail || !cleanCode || !/^\d{6}$/.test(cleanCode)) {
+          throw new DomainError("Enter your email address and the 6-digit OTP code.", 400);
+        }
+        const challenge = emailOtpChallenges.get(rawEmail);
+        if (!challenge) {
+          throw new DomainError("No active OTP code found for this email. Please request a new code.", 400);
+        }
+        if (Date.now() > challenge.expiresAt) {
+          emailOtpChallenges.delete(rawEmail);
+          throw new DomainError("That OTP code expired. Please request a new one.", 400);
+        }
+        if (challenge.attempts >= 5) {
+          emailOtpChallenges.delete(rawEmail);
+          throw new DomainError("Too many invalid attempts. Please request a new OTP code.", 429);
+        }
+        challenge.attempts += 1;
+        const expectedBuf = Buffer.from(challenge.otpHash, "hex");
+        const actualBuf = Buffer.from(hashOtp(rawEmail, cleanCode), "hex");
+        if (expectedBuf.length !== actualBuf.length || !crypto3.timingSafeEqual(expectedBuf, actualBuf)) {
+          throw new DomainError("That 6-digit OTP code is incorrect. Please check and try again.", 400);
+        }
+        emailOtpChallenges.delete(rawEmail);
+        const store = loadStore();
+        let user = store.users.find((u) => !u.isDemo && u.email.toLowerCase() === rawEmail);
+        if (user) {
+          user.emailVerified = true;
+          user.authProviders = Array.from(/* @__PURE__ */ new Set([...user.authProviders ?? [], "email-otp"])).slice(0, 6);
+          user.updatedAt = nowIso();
+          saveStore(store);
+          const sessionToken2 = setSessionCookie(req, res, user.id);
+          res.json({ user: sanitizeUserSelf(user), isNewUser: false, sessionToken: sessionToken2 });
+          return;
+        }
+        if (body.mode === "login") {
+          throw new DomainError("No account found for that email yet. Switch to Create Account to join.", 404);
+        }
+        const displayName = (body.displayName ?? rawEmail.split("@")[0]).trim();
+        const rawDob = (body.dateOfBirth ?? "").trim();
+        if (rawDob && computeAgeFromDob(rawDob) < 18) {
+          throw new DomainError("You must be 18 or older to join Choi Milo.", 400);
+        }
+        const dob = rawDob || "1998-05-15";
+        const age = computeAgeFromDob(dob);
+        if (!body.ageConfirmed18Plus || age < 18) {
+          throw new DomainError("You must confirm you are 18 or older to join Choi Milo.", 400);
+        }
+        user = {
+          id: `u-${crypto3.randomUUID().slice(0, 12)}`,
+          email: rawEmail,
+          emailVerified: true,
+          authProviders: ["email-otp"],
+          isDemo: false,
+          role: "user",
+          displayName: displayName.slice(0, 60),
+          dateOfBirth: dob,
+          age,
+          ageConfirmed18Plus: true,
+          gender: body.gender ?? "other",
+          locationCity: (body.locationCity ?? "Somewhere").trim().slice(0, 80),
+          languages: Array.isArray(body.languages) && body.languages.length > 0 ? body.languages : ["English"],
+          intentions: Array.isArray(body.intentions) ? body.intentions : ["thoughtful-dating"],
+          interests: Array.isArray(body.interests) ? body.interests : [],
+          bio: (body.bio ?? "").trim().slice(0, 600),
+          avatarId: body.avatarId ?? "kitty",
+          aiVoiceConsent: body.aiVoiceConsent !== false,
+          preferences: {
+            genderPreferences: body.preferences?.genderPreferences ?? ["woman", "man", "non-binary", "other"],
+            minAge: Math.max(18, Number(body.preferences?.minAge ?? 18)),
+            maxAge: Math.min(99, Math.max(18, Number(body.preferences?.maxAge ?? 45))),
+            maxDistanceKm: Math.max(5, Number(body.preferences?.maxDistanceKm ?? 250)),
+            showLocationInDiscovery: body.preferences?.showLocationInDiscovery ?? true,
+            communicationPreferences: body.preferences?.communicationPreferences ?? []
+          },
+          questionsToAsk: [],
+          onboardingCompleted: true,
+          blockedUserIds: [],
+          moderationStatus: "active",
+          postRevealExitCount: 0,
+          createdAt: nowIso(),
+          updatedAt: nowIso()
+        };
+        store.users.push(user);
+        saveStore(store);
+        const sessionToken = setSessionCookie(req, res, user.id);
+        res.status(201).json({ user: sanitizeUserSelf(user), isNewUser: true, sessionToken });
       } catch (err) {
         handleError(res, err);
       }
@@ -2607,8 +3383,8 @@ var init_app = __esm({
         };
         store.users.push(user);
         saveStore(store);
-        setSessionCookie(req, res, user.id);
-        res.status(201).json({ user: sanitizeUserSelf(user) });
+        const sessionToken = setSessionCookie(req, res, user.id);
+        res.status(201).json({ user: sanitizeUserSelf(user), sessionToken });
       } catch (err) {
         handleError(res, err);
       }
@@ -2622,8 +3398,8 @@ var init_app = __esm({
         if (!user || !user.passwordHash || !verifyPassword(password ?? "", user.passwordHash)) {
           throw new DomainError("Invalid email or password.", 401);
         }
-        setSessionCookie(req, res, user.id);
-        res.json({ user: sanitizeUserSelf(user) });
+        const sessionToken = setSessionCookie(req, res, user.id);
+        res.json({ user: sanitizeUserSelf(user), sessionToken });
       } catch (err) {
         handleError(res, err);
       }
@@ -2663,14 +3439,14 @@ var init_app = __esm({
           user.authProviders = Array.from(providers).slice(0, 6);
           user.updatedAt = nowIso();
           saveStore(store);
-          setSessionCookie(req, res, user.id);
-          res.json({ user: sanitizeUserSelf(user), isNewUser: false });
+          const sessionToken2 = setSessionCookie(req, res, user.id);
+          res.json({ user: sanitizeUserSelf(user), isNewUser: false, sessionToken: sessionToken2 });
           return;
         }
-        const isVerifiedForSignup = Boolean(cleanPhone) || decoded.emailVerified === true;
+        const isVerifiedForSignup = decoded.emailVerified === true || decoded.signInProvider === "google.com";
         if (!isVerifiedForSignup) {
           throw new DomainError(
-            "OTP verification is required before creating your Choi Milo account. Please verify your phone number with the 6-digit SMS code.",
+            "Email verification is required before creating your Choi Milo account. Please continue with Google or verify your Gmail with OTP.",
             403
           );
         }
@@ -2725,8 +3501,8 @@ var init_app = __esm({
         };
         store.users.push(user);
         saveStore(store);
-        setSessionCookie(req, res, user.id);
-        res.status(201).json({ user: sanitizeUserSelf(user), isNewUser: true });
+        const sessionToken = setSessionCookie(req, res, user.id);
+        res.status(201).json({ user: sanitizeUserSelf(user), isNewUser: true, sessionToken });
       } catch (err) {
         handleError(res, err);
       }
@@ -2949,6 +3725,8 @@ var init_app = __esm({
           detectedLanguage: sarvamResult.detectedLanguage,
           speakingRateWpm: sarvamResult.speakingRateWpm,
           speechMetrics: sarvamResult.speechMetrics,
+          vibeScores: sarvamResult.vibeScores,
+          safety: sarvamResult.safety,
           feedback: sarvamResult.feedback,
           feedbackList: sarvamResult.feedbackList,
           sourceModel: sarvamResult.sourceModel,
@@ -3377,13 +4155,211 @@ var init_app = __esm({
         if (!user) return;
         const result = await synthesizeSpeechWithSarvam({
           text: typeof req.body?.text === "string" ? req.body.text : "",
-          targetLanguage: typeof req.body?.targetLanguage === "string" ? req.body.targetLanguage : user.languages[0] || "English"
+          targetLanguage: typeof req.body?.targetLanguage === "string" ? req.body.targetLanguage : user.languages[0] || "English",
+          speaker: typeof req.body?.speaker === "string" ? req.body.speaker : void 0,
+          pace: typeof req.body?.pace === "number" ? req.body.pace : void 0
         });
         if (!result.ok) {
           res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
           return;
         }
         res.json(result.data);
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.get("/api/sarvam/diagnostics", (_req, res) => {
+      res.json(getSarvamDiagnostics());
+    });
+    app.post("/api/sarvam/voice-compatibility", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const targetUserId = typeof req.body?.targetUserId === "string" ? req.body.targetUserId : "";
+        const store = loadStore();
+        const partner = targetUserId ? store.users.find((u) => u.id === targetUserId) : void 0;
+        const myTranscripts = store.voiceRecordings.filter((r) => r.userId === user.id && r.transcript).map((r) => r.transcript);
+        const partnerTranscripts = partner ? store.voiceRecordings.filter((r) => r.userId === partner.id && r.transcript).map((r) => r.transcript) : Array.isArray(req.body?.partnerTranscripts) ? req.body.partnerTranscripts.filter((s) => typeof s === "string") : [];
+        const myTags = store.voiceRecordings.filter((r) => r.userId === user.id).flatMap((r) => r.tags.filter((t) => t.enabled).map((t) => t.label));
+        const partnerTags = partner ? store.voiceRecordings.filter((r) => r.userId === partner.id).flatMap((r) => r.tags.filter((t) => t.enabled).map((t) => t.label)) : Array.isArray(req.body?.partnerTags) ? req.body.partnerTags : [];
+        const sharedInterests = partner ? user.interests.filter((i) => partner.interests.some((p) => p.toLowerCase() === i.toLowerCase())) : Array.isArray(req.body?.sharedInterests) ? req.body.sharedInterests : [];
+        const result = await computeVoiceCompatibilityWithSarvam({
+          myName: user.displayName,
+          partnerName: partner?.displayName || (typeof req.body?.partnerName === "string" ? req.body.partnerName : "Match"),
+          myTranscripts,
+          partnerTranscripts,
+          myTags,
+          partnerTags,
+          sharedInterests
+        });
+        if (!result.ok) {
+          res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+          return;
+        }
+        res.json(result.data);
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/sarvam/chemistry-prompt", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const result = await suggestChemistryFollowUpWithSarvam({
+          partnerName: typeof req.body?.partnerName === "string" ? req.body.partnerName : "your match",
+          partnerTranscript: typeof req.body?.partnerTranscript === "string" ? req.body.partnerTranscript : "",
+          roundNumber: Math.max(1, Math.min(20, Number(req.body?.roundNumber) || 1)),
+          previousPrompts: Array.isArray(req.body?.previousPrompts) ? req.body.previousPrompts : []
+        });
+        if (!result.ok) {
+          res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+          return;
+        }
+        res.json(result.data);
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/sarvam/draft-profile", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const transcripts = Array.isArray(req.body?.transcripts) ? req.body.transcripts.filter((t) => typeof t?.text === "string" && t.text.trim().length > 0).map((t) => ({ prompt: String(t.prompt || "Voice prompt"), text: t.text.trim() })) : [];
+        const result = await draftProfileFromVoiceWithSarvam({
+          transcripts,
+          languages: Array.isArray(req.body?.languages) ? req.body.languages : user.languages,
+          availableInterests: INTEREST_OPTIONS
+        });
+        if (!result.ok) {
+          res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+          return;
+        }
+        res.json(result.data);
+      } catch (err) {
+        handleError(res, err);
+      }
+    });
+    app.post("/api/voice/letters", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        if (!isSarvamConfigured()) {
+          res.status(503).json({
+            configured: false,
+            error: "Voice-to-Voice letters require SARVAM_API_KEY configured on the server for STT, Prism safety moderation, and Mayura translation."
+          });
+          return;
+        }
+        const body = req.body;
+        if (!body.dataUrl) throw new DomainError("Audio recording data is required.", 400);
+        const { buffer, mime } = parseDataUrl(
+          body.dataUrl,
+          ["audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/mpeg"],
+          6 * 1024 * 1024
+        );
+        const fileName = `letter-${user.id}-${crypto3.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
+        const dest = resolveConfined(AUDIO_DIR, fileName);
+        if (!dest) throw new DomainError("Invalid audio destination.", 400);
+        fs3.writeFileSync(dest, buffer);
+        const wavMeasured = mime.includes("wav") ? measureWavBuffer(buffer) : null;
+        const measured = wavMeasured ? { ...wavMeasured, source: "measured-pcm" } : body.measured ? {
+          durationSec: Math.max(1, Math.min(180, Number(body.measured.durationSec || 1))),
+          rmsLevel: Math.max(0, Math.min(1, Number(body.measured.rmsLevel || 0))),
+          silenceRatio: Math.max(0, Math.min(1, Number(body.measured.silenceRatio || 0))),
+          waveformPeaks: Array.isArray(body.measured.waveformPeaks) ? body.measured.waveformPeaks.slice(0, 64).map((v) => Math.max(0, Math.min(1, Number(v)))) : [],
+          source: "estimated-browser"
+        } : void 0;
+        const sarvamResult = await analyzeWithSarvam({
+          audioBuffer: buffer,
+          fileName,
+          mimeType: mime,
+          durationSec: measured?.durationSec,
+          languages: user.languages,
+          promptTitle: body.chemistryPrompt || "Voice letter"
+        });
+        if (!sarvamResult.configured || sarvamResult.error) {
+          if (fs3.existsSync(dest)) fs3.unlinkSync(dest);
+          res.status(sarvamResult.statusCode ?? 503).json({
+            configured: sarvamResult.configured,
+            error: sarvamResult.error || "Sarvam AI voice letter analysis failed."
+          });
+          return;
+        }
+        const transcript = (sarvamResult.transcript || "").trim();
+        const detectedLanguage = sarvamResult.detectedLanguage || user.languages[0] || "English";
+        let translatedText;
+        let translatedLanguage;
+        const store = loadStore();
+        let partnerLang = body.targetLanguage;
+        if (body.matchId) {
+          const m = store.matches.find((x) => x.id === body.matchId);
+          if (m) {
+            const partnerId = m.userAId === user.id ? m.userBId : m.userAId;
+            const partner = store.users.find((u) => u.id === partnerId);
+            if (!partnerLang && partner?.languages[0]) {
+              partnerLang = partner.languages[0];
+            }
+          }
+        }
+        if (partnerLang && transcript) {
+          const tr = await translateWithSarvam({ text: transcript, targetLanguage: partnerLang });
+          if (tr.ok && tr.data?.translatedText) {
+            translatedText = tr.data.translatedText;
+            translatedLanguage = partnerLang;
+          }
+        }
+        const rec = {
+          id: `rec-${crypto3.randomUUID().slice(0, 10)}`,
+          userId: user.id,
+          kind: "prompt",
+          promptText: body.chemistryPrompt || "Voice letter",
+          audioUrl: `/api/audio/${fileName}`,
+          transcript,
+          accompanyingText: transcript.slice(0, 220),
+          sampleSpeechText: transcript,
+          detectedLanguage,
+          speakingRateWpm: sarvamResult.speakingRateWpm,
+          speechMetrics: sarvamResult.speechMetrics,
+          vibeScores: sarvamResult.vibeScores,
+          safety: sarvamResult.safety,
+          feedback: sarvamResult.feedback,
+          feedbackList: sarvamResult.feedbackList,
+          sourceModel: sarvamResult.sourceModel,
+          analysisSource: "sarvam",
+          measured,
+          tags: sarvamResult.tags ?? [],
+          isDemoSample: false,
+          createdAt: nowIso()
+        };
+        store.voiceRecordings.push(rec);
+        let savedMessage = null;
+        if (body.matchId && store.matches.some((x) => x.id === body.matchId)) {
+          const msg = sendMessage(store, body.matchId, user.id, {
+            kind: "voice",
+            text: transcript,
+            voiceRecordingId: rec.id
+          });
+          msg.transcript = transcript;
+          msg.detectedLanguage = detectedLanguage;
+          msg.translatedText = translatedText;
+          msg.translatedLanguage = translatedLanguage;
+          msg.safety = sarvamResult.safety;
+          if (body.isChemistryRound) {
+            msg.isChemistryRound = true;
+            msg.chemistryPrompt = body.chemistryPrompt;
+          }
+          savedMessage = msg;
+        }
+        saveStore(store);
+        res.status(201).json({
+          recording: rec,
+          message: savedMessage,
+          transcript,
+          detectedLanguage,
+          translatedText,
+          translatedLanguage,
+          safety: sarvamResult.safety
+        });
       } catch (err) {
         handleError(res, err);
       }

@@ -15,6 +15,7 @@ import type {
   VoiceMeasuredFeatures,
   VoiceTag,
 } from '../shared/types.ts';
+import { INTEREST_OPTIONS } from '../shared/types.ts';
 import { measureWavBuffer } from './audioSynth.ts';
 import {
   DomainError,
@@ -41,9 +42,13 @@ import { getDiscoveryFeed } from './recommendation.ts';
 import { verifyFirebaseIdToken } from './firebaseAuth.ts';
 import {
   analyzeWithSarvam,
+  computeVoiceCompatibilityWithSarvam,
+  draftProfileFromVoiceWithSarvam,
+  getSarvamDiagnostics,
   isSarvamConfigured,
   moderateTextWithSarvam,
   polishBioWithSarvam,
+  suggestChemistryFollowUpWithSarvam,
   suggestIcebreakerWithSarvam,
   synthesizeSpeechWithSarvam,
   translateWithSarvam,
@@ -117,7 +122,7 @@ function parseCookies(req: Request): Record<string, string> {
   return out;
 }
 
-function setSessionCookie(req: Request, res: Response, userId: string): void {
+function setSessionCookie(req: Request, res: Response, userId: string): string {
   const token = signSession(userId);
   const isHttps = req.secure || req.get('x-forwarded-proto') === 'https';
   res.cookie(SESSION_COOKIE, token, {
@@ -128,6 +133,7 @@ function setSessionCookie(req: Request, res: Response, userId: string): void {
     maxAge: 7 * 24 * 60 * 60 * 1000,
     path: '/',
   });
+  return token;
 }
 
 function clearSessionCookie(req: Request, res: Response): void {
@@ -141,12 +147,106 @@ function clearSessionCookie(req: Request, res: Response): void {
   });
 }
 
-function getAuthenticatedUser(req: Request): User | null {
+function extractSessionToken(req: Request): string | undefined {
+  const authHeader = req.get('Authorization');
+  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) return token;
+  }
   const cookies = parseCookies(req);
-  const userId = verifySession(cookies[SESSION_COOKIE]);
+  return cookies[SESSION_COOKIE];
+}
+
+function getAuthenticatedUser(req: Request): User | null {
+  const userId = verifySession(extractSessionToken(req));
   if (!userId) return null;
   const store = loadStore();
   return store.users.find((u) => u.id === userId) ?? null;
+}
+
+// ---- Gmail / Email OTP Challenge Store (HMAC-hashed, in-memory only) ----
+interface EmailOtpChallenge {
+  otpHash: string;
+  expiresAt: number;
+  lastSentAt: number;
+  attempts: number;
+}
+const emailOtpChallenges = new Map<string, EmailOtpChallenge>();
+
+function hashOtp(email: string, code: string): string {
+  return crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(`email-otp:${email}:${code}`)
+    .digest('hex');
+}
+
+function isEmailOtpProviderConfigured(): boolean {
+  return Boolean(process.env.RESEND_API_KEY?.trim() || process.env.BREVO_API_KEY?.trim());
+}
+
+async function sendEmailOtpMessage(toEmail: string, code: string): Promise<{ ok: boolean; error?: string }> {
+  const fromAddress = process.env.EMAIL_FROM?.trim() || 'Choi Milo <onboarding@resend.dev>';
+  const subject = `${code} is your Choi Milo verification code`;
+  const text = `Your Choi Milo 6-digit verification code is ${code}. It expires in 10 minutes. If you did not request this code, you can safely ignore this email.`;
+
+  const resendKey = process.env.RESEND_API_KEY?.trim();
+  if (resendKey) {
+    try {
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [toEmail],
+          subject,
+          text,
+        }),
+      });
+      if (!resp.ok) {
+        const bodyText = await resp.text().catch(() => '');
+        return { ok: false, error: `Email provider rejected send (${resp.status}). ${bodyText.slice(0, 140)}` };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Could not reach Resend email service. Please try again.' };
+    }
+  }
+
+  const brevoKey = process.env.BREVO_API_KEY?.trim();
+  if (brevoKey) {
+    try {
+      const senderEmailMatch = /<([^>]+)>/.exec(fromAddress);
+      const senderEmail = senderEmailMatch ? senderEmailMatch[1] : fromAddress;
+      const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': brevoKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          sender: { name: 'Choi Milo', email: senderEmail },
+          to: [{ email: toEmail }],
+          subject,
+          textContent: text,
+        }),
+      });
+      if (!resp.ok) {
+        return { ok: false, error: `Email provider rejected send (${resp.status}).` };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Could not reach Brevo email service. Please try again.' };
+    }
+  }
+
+  return {
+    ok: false,
+    error:
+      'Gmail/Email OTP delivery requires RESEND_API_KEY (or BREVO_API_KEY) configured in server secrets. You can create an account right now with Email & Password or Continue with Google.',
+  };
 }
 
 function requireAuth(req: Request, res: Response): User | null {
@@ -166,7 +266,8 @@ function requireCsrfHeader(req: Request, res: Response, next: NextFunction): voi
   }
   const custom = req.get('X-Requested-With');
   const origin = req.get('Origin');
-  const host = req.get('X-Forwarded-Host') || req.get('Host');
+  const rawHost = req.get('X-Forwarded-Host') || req.get('Host') || '';
+  const host = rawHost.split(',')[0].trim();
   if (custom === 'ChoiMilo') {
     next();
     return;
@@ -264,6 +365,7 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     sarvamConfigured: isSarvamConfigured(),
+    emailOtpConfigured: isEmailOtpProviderConfigured(),
   });
 });
 
@@ -302,6 +404,7 @@ app.get('/api/bootstrap', (req, res) => {
       myRecordings,
       myAnswers,
       sarvamConfigured: isSarvamConfigured(),
+      sarvamDiagnostics: getSarvamDiagnostics(),
     });
   } catch (err) {
     handleError(res, err);
@@ -317,8 +420,178 @@ app.post('/api/auth/demo', (req, res) => {
     if (!target) {
       throw new DomainError('Demo persona not found.', 404);
     }
-    setSessionCookie(req, res, target.id);
-    res.json({ user: sanitizeUserSelf(target), isDemoMode: true });
+    const sessionToken = setSessionCookie(req, res, target.id);
+    res.json({ user: sanitizeUserSelf(target), isDemoMode: true, sessionToken });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+// ---- Gmail / Email OTP Auth ----
+app.post('/api/auth/email-otp/send', async (req, res) => {
+  try {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      throw new DomainError('Please enter a valid Gmail or email address.', 400);
+    }
+
+    if (!isEmailOtpProviderConfigured()) {
+      res.status(503).json({
+        configured: false,
+        error:
+          'Email OTP sending is not configured yet. Add RESEND_API_KEY (or BREVO_API_KEY) and EMAIL_FROM in server secrets — or use Email & Password / Continue with Google right now.',
+      });
+      return;
+    }
+
+    const existing = emailOtpChallenges.get(rawEmail);
+    const now = Date.now();
+    if (existing && now - existing.lastSentAt < 30_000) {
+      throw new DomainError('Please wait 30 seconds before requesting another OTP code.', 429);
+    }
+
+    const code = String(crypto.randomInt(100000, 1_000_000));
+    const delivery = await sendEmailOtpMessage(rawEmail, code);
+    if (!delivery.ok) {
+      res.status(502).json({ configured: true, error: delivery.error || 'Could not send OTP email.' });
+      return;
+    }
+
+    emailOtpChallenges.set(rawEmail, {
+      otpHash: hashOtp(rawEmail, code),
+      expiresAt: now + 10 * 60 * 1000,
+      lastSentAt: now,
+      attempts: 0,
+    });
+
+    res.json({ sent: true, email: rawEmail, expiresInSec: 600 });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/auth/email-otp/verify', (req, res) => {
+  try {
+    const body = req.body as {
+      email?: string;
+      code?: string;
+      mode?: 'login' | 'signup';
+      displayName?: string;
+      dateOfBirth?: string;
+      ageConfirmed18Plus?: boolean;
+      gender?: Gender;
+      locationCity?: string;
+      languages?: string[];
+      intentions?: RelationshipIntention[];
+      interests?: string[];
+      bio?: string;
+      avatarId?: AvatarId;
+      aiVoiceConsent?: boolean;
+      preferences?: {
+        genderPreferences?: Gender[];
+        minAge?: number;
+        maxAge?: number;
+        maxDistanceKm?: number;
+        showLocationInDiscovery?: boolean;
+        communicationPreferences?: string[];
+      };
+    };
+
+    const rawEmail = (body.email ?? '').trim().toLowerCase();
+    const cleanCode = (body.code ?? '').trim();
+    if (!rawEmail || !cleanCode || !/^\d{6}$/.test(cleanCode)) {
+      throw new DomainError('Enter your email address and the 6-digit OTP code.', 400);
+    }
+
+    const challenge = emailOtpChallenges.get(rawEmail);
+    if (!challenge) {
+      throw new DomainError('No active OTP code found for this email. Please request a new code.', 400);
+    }
+    if (Date.now() > challenge.expiresAt) {
+      emailOtpChallenges.delete(rawEmail);
+      throw new DomainError('That OTP code expired. Please request a new one.', 400);
+    }
+    if (challenge.attempts >= 5) {
+      emailOtpChallenges.delete(rawEmail);
+      throw new DomainError('Too many invalid attempts. Please request a new OTP code.', 429);
+    }
+
+    challenge.attempts += 1;
+    const expectedBuf = Buffer.from(challenge.otpHash, 'hex');
+    const actualBuf = Buffer.from(hashOtp(rawEmail, cleanCode), 'hex');
+    if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+      throw new DomainError('That 6-digit OTP code is incorrect. Please check and try again.', 400);
+    }
+
+    emailOtpChallenges.delete(rawEmail);
+
+    const store = loadStore();
+    let user = store.users.find((u) => !u.isDemo && u.email.toLowerCase() === rawEmail);
+    if (user) {
+      user.emailVerified = true;
+      user.authProviders = Array.from(new Set([...(user.authProviders ?? []), 'email-otp'])).slice(0, 6);
+      user.updatedAt = nowIso();
+      saveStore(store);
+      const sessionToken = setSessionCookie(req, res, user.id);
+      res.json({ user: sanitizeUserSelf(user), isNewUser: false, sessionToken });
+      return;
+    }
+
+    if (body.mode === 'login') {
+      throw new DomainError('No account found for that email yet. Switch to Create Account to join.', 404);
+    }
+
+    const displayName = (body.displayName ?? rawEmail.split('@')[0]).trim();
+    const rawDob = (body.dateOfBirth ?? '').trim();
+    if (rawDob && computeAgeFromDob(rawDob) < 18) {
+      throw new DomainError('You must be 18 or older to join Choi Milo.', 400);
+    }
+    const dob = rawDob || '1998-05-15';
+    const age = computeAgeFromDob(dob);
+    if (!body.ageConfirmed18Plus || age < 18) {
+      throw new DomainError('You must confirm you are 18 or older to join Choi Milo.', 400);
+    }
+
+    user = {
+      id: `u-${crypto.randomUUID().slice(0, 12)}`,
+      email: rawEmail,
+      emailVerified: true,
+      authProviders: ['email-otp'],
+      isDemo: false,
+      role: 'user',
+      displayName: displayName.slice(0, 60),
+      dateOfBirth: dob,
+      age,
+      ageConfirmed18Plus: true,
+      gender: body.gender ?? 'other',
+      locationCity: (body.locationCity ?? 'Somewhere').trim().slice(0, 80),
+      languages: Array.isArray(body.languages) && body.languages.length > 0 ? body.languages : ['English'],
+      intentions: Array.isArray(body.intentions) ? body.intentions : ['thoughtful-dating'],
+      interests: Array.isArray(body.interests) ? body.interests : [],
+      bio: (body.bio ?? '').trim().slice(0, 600),
+      avatarId: body.avatarId ?? 'kitty',
+      aiVoiceConsent: body.aiVoiceConsent !== false,
+      preferences: {
+        genderPreferences: body.preferences?.genderPreferences ?? ['woman', 'man', 'non-binary', 'other'],
+        minAge: Math.max(18, Number(body.preferences?.minAge ?? 18)),
+        maxAge: Math.min(99, Math.max(18, Number(body.preferences?.maxAge ?? 45))),
+        maxDistanceKm: Math.max(5, Number(body.preferences?.maxDistanceKm ?? 250)),
+        showLocationInDiscovery: body.preferences?.showLocationInDiscovery ?? true,
+        communicationPreferences: body.preferences?.communicationPreferences ?? [],
+      },
+      questionsToAsk: [],
+      onboardingCompleted: true,
+      blockedUserIds: [],
+      moderationStatus: 'active',
+      postRevealExitCount: 0,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+
+    store.users.push(user);
+    saveStore(store);
+    const sessionToken = setSessionCookie(req, res, user.id);
+    res.status(201).json({ user: sanitizeUserSelf(user), isNewUser: true, sessionToken });
   } catch (err) {
     handleError(res, err);
   }
@@ -405,8 +678,8 @@ app.post('/api/auth/signup', (req, res) => {
 
     store.users.push(user);
     saveStore(store);
-    setSessionCookie(req, res, user.id);
-    res.status(201).json({ user: sanitizeUserSelf(user) });
+    const sessionToken = setSessionCookie(req, res, user.id);
+    res.status(201).json({ user: sanitizeUserSelf(user), sessionToken });
   } catch (err) {
     handleError(res, err);
   }
@@ -421,8 +694,8 @@ app.post('/api/auth/login', (req, res) => {
     if (!user || !user.passwordHash || !verifyPassword(password ?? '', user.passwordHash)) {
       throw new DomainError('Invalid email or password.', 401);
     }
-    setSessionCookie(req, res, user.id);
-    res.json({ user: sanitizeUserSelf(user) });
+    const sessionToken = setSessionCookie(req, res, user.id);
+    res.json({ user: sanitizeUserSelf(user), sessionToken });
   } catch (err) {
     handleError(res, err);
   }
@@ -494,16 +767,17 @@ app.post('/api/auth/firebase', async (req, res) => {
       user.authProviders = Array.from(providers).slice(0, 6);
       user.updatedAt = nowIso();
       saveStore(store);
-      setSessionCookie(req, res, user.id);
-      res.json({ user: sanitizeUserSelf(user), isNewUser: false });
+      const sessionToken = setSessionCookie(req, res, user.id);
+      res.json({ user: sanitizeUserSelf(user), isNewUser: false, sessionToken });
       return;
     }
 
-    // Creating a new account: enforce mandatory verification (phone OTP or verified provider like Google)
-    const isVerifiedForSignup = Boolean(cleanPhone) || decoded.emailVerified === true;
+    // Creating a new account: enforce verified email (e.g. Google Sign-In or verified Firebase email)
+    const isVerifiedForSignup =
+      decoded.emailVerified === true || decoded.signInProvider === 'google.com';
     if (!isVerifiedForSignup) {
       throw new DomainError(
-        'OTP verification is required before creating your Choi Milo account. Please verify your phone number with the 6-digit SMS code.',
+        'Email verification is required before creating your Choi Milo account. Please continue with Google or verify your Gmail with OTP.',
         403
       );
     }
@@ -567,8 +841,8 @@ app.post('/api/auth/firebase', async (req, res) => {
 
     store.users.push(user);
     saveStore(store);
-    setSessionCookie(req, res, user.id);
-    res.status(201).json({ user: sanitizeUserSelf(user), isNewUser: true });
+    const sessionToken = setSessionCookie(req, res, user.id);
+    res.status(201).json({ user: sanitizeUserSelf(user), isNewUser: true, sessionToken });
   } catch (err) {
     handleError(res, err);
   }
@@ -854,6 +1128,8 @@ app.post('/api/voice/recordings', async (req, res) => {
       detectedLanguage: sarvamResult.detectedLanguage,
       speakingRateWpm: sarvamResult.speakingRateWpm,
       speechMetrics: sarvamResult.speechMetrics,
+      vibeScores: sarvamResult.vibeScores,
+      safety: sarvamResult.safety,
       feedback: sarvamResult.feedback,
       feedbackList: sarvamResult.feedbackList,
       sourceModel: sarvamResult.sourceModel,
@@ -1385,12 +1661,273 @@ app.post('/api/sarvam/tts', async (req, res) => {
         typeof req.body?.targetLanguage === 'string'
           ? req.body.targetLanguage
           : user.languages[0] || 'English',
+      speaker: typeof req.body?.speaker === 'string' ? req.body.speaker : undefined,
+      pace: typeof req.body?.pace === 'number' ? req.body.pace : undefined,
     });
     if (!result.ok) {
       res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
       return;
     }
     res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.get('/api/sarvam/diagnostics', (_req, res) => {
+  res.json(getSarvamDiagnostics());
+});
+
+app.post('/api/sarvam/voice-compatibility', async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const targetUserId = typeof req.body?.targetUserId === 'string' ? req.body.targetUserId : '';
+    const store = loadStore();
+    const partner = targetUserId ? store.users.find((u) => u.id === targetUserId) : undefined;
+
+    const myTranscripts = store.voiceRecordings
+      .filter((r) => r.userId === user.id && r.transcript)
+      .map((r) => r.transcript);
+    const partnerTranscripts = partner
+      ? store.voiceRecordings
+          .filter((r) => r.userId === partner.id && r.transcript)
+          .map((r) => r.transcript)
+      : Array.isArray(req.body?.partnerTranscripts)
+        ? (req.body.partnerTranscripts as string[]).filter((s) => typeof s === 'string')
+        : [];
+
+    const myTags = store.voiceRecordings
+      .filter((r) => r.userId === user.id)
+      .flatMap((r) => r.tags.filter((t) => t.enabled).map((t) => t.label));
+    const partnerTags = partner
+      ? store.voiceRecordings
+          .filter((r) => r.userId === partner.id)
+          .flatMap((r) => r.tags.filter((t) => t.enabled).map((t) => t.label))
+      : Array.isArray(req.body?.partnerTags)
+        ? (req.body.partnerTags as string[])
+        : [];
+
+    const sharedInterests = partner
+      ? user.interests.filter((i) => partner.interests.some((p) => p.toLowerCase() === i.toLowerCase()))
+      : Array.isArray(req.body?.sharedInterests)
+        ? (req.body.sharedInterests as string[])
+        : [];
+
+    const result = await computeVoiceCompatibilityWithSarvam({
+      myName: user.displayName,
+      partnerName: partner?.displayName || (typeof req.body?.partnerName === 'string' ? req.body.partnerName : 'Match'),
+      myTranscripts,
+      partnerTranscripts,
+      myTags,
+      partnerTags,
+      sharedInterests,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/sarvam/chemistry-prompt', async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const result = await suggestChemistryFollowUpWithSarvam({
+      partnerName: typeof req.body?.partnerName === 'string' ? req.body.partnerName : 'your match',
+      partnerTranscript:
+        typeof req.body?.partnerTranscript === 'string' ? req.body.partnerTranscript : '',
+      roundNumber: Math.max(1, Math.min(20, Number(req.body?.roundNumber) || 1)),
+      previousPrompts: Array.isArray(req.body?.previousPrompts)
+        ? (req.body.previousPrompts as string[])
+        : [],
+    });
+    if (!result.ok) {
+      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/sarvam/draft-profile', async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const transcripts = Array.isArray(req.body?.transcripts)
+      ? (req.body.transcripts as Array<{ prompt?: string; text?: string }>)
+          .filter((t) => typeof t?.text === 'string' && t.text.trim().length > 0)
+          .map((t) => ({ prompt: String(t.prompt || 'Voice prompt'), text: t.text!.trim() }))
+      : [];
+    const result = await draftProfileFromVoiceWithSarvam({
+      transcripts,
+      languages: Array.isArray(req.body?.languages) ? req.body.languages : user.languages,
+      availableInterests: INTEREST_OPTIONS,
+    });
+    if (!result.ok) {
+      res.status(result.statusCode ?? 502).json({ configured: result.configured, error: result.error });
+      return;
+    }
+    res.json(result.data);
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+/**
+ * Voice-to-Voice Letter pipeline:
+ * Record -> Transcribe (Saaras v3 code-mixed STT) -> Prism safety check -> Auto-translate (Mayura v1) into recipient language.
+ */
+app.post('/api/voice/letters', async (req, res) => {
+  try {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    if (!isSarvamConfigured()) {
+      res.status(503).json({
+        configured: false,
+        error:
+          'Voice-to-Voice letters require SARVAM_API_KEY configured on the server for STT, Prism safety moderation, and Mayura translation.',
+      });
+      return;
+    }
+    const body = req.body as {
+      matchId?: string;
+      dataUrl?: string;
+      targetLanguage?: string;
+      chemistryPrompt?: string;
+      isChemistryRound?: boolean;
+      measured?: VoiceMeasuredFeatures;
+    };
+    if (!body.dataUrl) throw new DomainError('Audio recording data is required.', 400);
+
+    const { buffer, mime } = parseDataUrl(
+      body.dataUrl,
+      ['audio/webm', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/mpeg'],
+      6 * 1024 * 1024
+    );
+
+    const fileName = `letter-${user.id}-${crypto.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
+    const dest = resolveConfined(AUDIO_DIR, fileName);
+    if (!dest) throw new DomainError('Invalid audio destination.', 400);
+    fs.writeFileSync(dest, buffer);
+
+    const wavMeasured = mime.includes('wav') ? measureWavBuffer(buffer) : null;
+    const measured: VoiceMeasuredFeatures | undefined = wavMeasured
+      ? { ...wavMeasured, source: 'measured-pcm' }
+      : body.measured
+        ? {
+            durationSec: Math.max(1, Math.min(180, Number(body.measured.durationSec || 1))),
+            rmsLevel: Math.max(0, Math.min(1, Number(body.measured.rmsLevel || 0))),
+            silenceRatio: Math.max(0, Math.min(1, Number(body.measured.silenceRatio || 0))),
+            waveformPeaks: Array.isArray(body.measured.waveformPeaks)
+              ? body.measured.waveformPeaks.slice(0, 64).map((v) => Math.max(0, Math.min(1, Number(v))))
+              : [],
+            source: 'estimated-browser',
+          }
+        : undefined;
+
+    const sarvamResult = await analyzeWithSarvam({
+      audioBuffer: buffer,
+      fileName,
+      mimeType: mime,
+      durationSec: measured?.durationSec,
+      languages: user.languages,
+      promptTitle: body.chemistryPrompt || 'Voice letter',
+    });
+    if (!sarvamResult.configured || sarvamResult.error) {
+      if (fs.existsSync(dest)) fs.unlinkSync(dest);
+      res.status(sarvamResult.statusCode ?? 503).json({
+        configured: sarvamResult.configured,
+        error: sarvamResult.error || 'Sarvam AI voice letter analysis failed.',
+      });
+      return;
+    }
+
+    const transcript = (sarvamResult.transcript || '').trim();
+    const detectedLanguage = sarvamResult.detectedLanguage || user.languages[0] || 'English';
+
+    let translatedText: string | undefined;
+    let translatedLanguage: string | undefined;
+    const store = loadStore();
+    let partnerLang = body.targetLanguage;
+    if (body.matchId) {
+      const m = store.matches.find((x) => x.id === body.matchId);
+      if (m) {
+        const partnerId = m.userAId === user.id ? m.userBId : m.userAId;
+        const partner = store.users.find((u) => u.id === partnerId);
+        if (!partnerLang && partner?.languages[0]) {
+          partnerLang = partner.languages[0];
+        }
+      }
+    }
+    if (partnerLang && transcript) {
+      const tr = await translateWithSarvam({ text: transcript, targetLanguage: partnerLang });
+      if (tr.ok && tr.data?.translatedText) {
+        translatedText = tr.data.translatedText;
+        translatedLanguage = partnerLang;
+      }
+    }
+
+    const rec = {
+      id: `rec-${crypto.randomUUID().slice(0, 10)}`,
+      userId: user.id,
+      kind: 'prompt' as const,
+      promptText: body.chemistryPrompt || 'Voice letter',
+      audioUrl: `/api/audio/${fileName}`,
+      transcript,
+      accompanyingText: transcript.slice(0, 220),
+      sampleSpeechText: transcript,
+      detectedLanguage,
+      speakingRateWpm: sarvamResult.speakingRateWpm,
+      speechMetrics: sarvamResult.speechMetrics,
+      vibeScores: sarvamResult.vibeScores,
+      safety: sarvamResult.safety,
+      feedback: sarvamResult.feedback,
+      feedbackList: sarvamResult.feedbackList,
+      sourceModel: sarvamResult.sourceModel,
+      analysisSource: 'sarvam' as const,
+      measured,
+      tags: (sarvamResult.tags ?? []) as VoiceTag[],
+      isDemoSample: false,
+      createdAt: nowIso(),
+    };
+    store.voiceRecordings.push(rec);
+
+    let savedMessage = null;
+    if (body.matchId && store.matches.some((x) => x.id === body.matchId)) {
+      const msg = sendMessage(store, body.matchId, user.id, {
+        kind: 'voice',
+        text: transcript,
+        voiceRecordingId: rec.id,
+      });
+      msg.transcript = transcript;
+      msg.detectedLanguage = detectedLanguage;
+      msg.translatedText = translatedText;
+      msg.translatedLanguage = translatedLanguage;
+      msg.safety = sarvamResult.safety;
+      if (body.isChemistryRound) {
+        msg.isChemistryRound = true;
+        msg.chemistryPrompt = body.chemistryPrompt;
+      }
+      savedMessage = msg;
+    }
+
+    saveStore(store);
+    res.status(201).json({
+      recording: rec,
+      message: savedMessage,
+      transcript,
+      detectedLanguage,
+      translatedText,
+      translatedLanguage,
+      safety: sarvamResult.safety,
+    });
   } catch (err) {
     handleError(res, err);
   }
