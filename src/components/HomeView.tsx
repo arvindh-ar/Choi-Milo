@@ -186,7 +186,9 @@ export function HomeView({
                       </span>
                     </div>
                     <p className="truncate text-xs text-[var(--text-secondary)]">
-                      {m.lastMessage?.text || 'Mutual match created — exchange questions to unlock chat.'}
+                      {m.exchangeStatus === 'unlocked' && m.lastMessage?.text
+                        ? m.lastMessage.text
+                        : 'Mutual match created — exchange questions to unlock chat.'}
                     </p>
                   </div>
                 </button>

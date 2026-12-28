@@ -7,6 +7,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Per-browser-session demo sandboxes are server-only (Admin SDK bypasses rules).
+    match /demoSessions/{sessionId} {
+      allow read, write: if false;
+    }
+
     // ---- Shared hardened primitives ----
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
@@ -696,7 +701,8 @@ service cloud.firestore {
       match /messages/{messageId} {
         allow get, list: if isValidPairId(matchId)
           && isVerifiedIdentity()
-          && request.auth.uid in get(/databases/$(database)/documents/matches/$(matchId)).data.participantIds;
+          && request.auth.uid in get(/databases/$(database)/documents/matches/$(matchId)).data.participantIds
+          && get(/databases/$(database)/documents/matches/$(matchId)).data.questionExchange.conversationUnlocked == true;
 
         allow create: if isValidPairId(matchId)
           && isValidId(messageId)

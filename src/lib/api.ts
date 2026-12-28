@@ -71,6 +71,7 @@ export interface DemoPersonaSummary {
 
 export interface BootstrapPayload {
   user: SelfUser | null;
+  sessionToken?: string;
   demoPersonas: DemoPersonaSummary[];
   profileQuestions: ProfileQuestion[];
   myRecordings: VoiceRecording[];
@@ -106,9 +107,25 @@ export class ApiError extends Error {
 // Held strictly in JS memory (never localStorage or sessionStorage) so Demo Mode & API auth
 // stay authenticated reliably even when iframes or browsers drop partitioned cookies.
 let memorySessionToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+let lastUnauthorizedNoticeAt = 0;
 
 export function setMemorySessionToken(token: string | null): void {
   memorySessionToken = token && token.trim() ? token.trim() : null;
+}
+
+/** Registers a global handler invoked when a protected API request returns 401. */
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+function notifyUnauthorized(): void {
+  // Collapse bursts of parallel 401s (e.g. matches + saved + discovery) into one notice.
+  const now = Date.now();
+  if (now - lastUnauthorizedNoticeAt < 1500) return;
+  lastUnauthorizedNoticeAt = now;
+  setMemorySessionToken(null);
+  unauthorizedHandler?.();
 }
 
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -134,6 +151,13 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     const errMsg = data?.error || `Request failed (${res.status})`;
+    if (
+      res.status === 401 &&
+      !url.startsWith('/api/auth/') &&
+      url !== '/api/bootstrap'
+    ) {
+      notifyUnauthorized();
+    }
     throw new ApiError(errMsg, res.status, data?.configured);
   }
 
@@ -214,9 +238,11 @@ export const api = {
     }),
 
   logout: async () => {
-    const res = await request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
-    setMemorySessionToken(null);
-    return res;
+    try {
+      return await request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+    } finally {
+      setMemorySessionToken(null);
+    }
   },
 
   updateProfile: (patch: Record<string, unknown>) =>

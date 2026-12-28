@@ -868,16 +868,17 @@ function mapMatchDocToSummary(
     else exchangeStatus = 'waiting_their_answer';
   }
 
-  const lastMessage: Message | undefined = data.lastMessageText
-    ? {
-        id: 'last_preview',
-        matchId: String(data.id || ''),
-        senderId: String(data.lastMessageSenderId || ''),
-        kind: 'text',
-        text: String(data.lastMessageText),
-        createdAt: toIsoString(data.lastMessageAt || data.updatedAt),
-      }
-    : undefined;
+  const lastMessage: Message | undefined =
+    qe.conversationUnlocked && data.lastMessageText
+      ? {
+          id: 'last_preview',
+          matchId: String(data.id || ''),
+          senderId: String(data.lastMessageSenderId || ''),
+          kind: 'text',
+          text: String(data.lastMessageText),
+          createdAt: toIsoString(data.lastMessageAt || data.updatedAt),
+        }
+      : undefined;
 
   return {
     match: {

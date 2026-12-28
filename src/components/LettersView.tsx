@@ -190,6 +190,9 @@ export function LettersView({
   const useFs = isFirestoreActive(user);
   const currentSenderId = useFs ? getActiveUid() || user.id : user.id;
   const effectiveId = selectedMatchId || matches[0]?.match.id || null;
+  const activeExchangeStatus = useFs && effectiveId
+    ? matches.find((m) => m.match.id === effectiveId)?.exchangeStatus
+    : undefined;
 
   useEffect(() => {
     if (selectedMatchId) setMobileShowThread(true);
@@ -236,18 +239,22 @@ export function LettersView({
     }
 
     if (useFs) {
-      setLoadingThread(true);
       const found = matches.find((m) => m.match.id === effectiveId) || null;
       if (found) setActiveMatch(found);
+      const canReadMessages = found?.exchangeStatus === 'unlocked';
+      setLoadingThread(canReadMessages);
+      if (!canReadMessages) setMessages([]);
 
-      const unsubMsgs = subscribeToMatchMessages(
-        effectiveId,
-        (liveMsgs) => {
-          setMessages(liveMsgs);
-          setLoadingThread(false);
-        },
-        () => setLoadingThread(false)
-      );
+      const unsubMsgs = canReadMessages
+        ? subscribeToMatchMessages(
+            effectiveId,
+            (liveMsgs) => {
+              setMessages(liveMsgs);
+              setLoadingThread(false);
+            },
+            () => setLoadingThread(false)
+          )
+        : () => undefined;
       const unsubMs = subscribeToMatchMilestones(effectiveId, (ms) => {
         setLiveMilestones(ms);
       });
@@ -265,7 +272,7 @@ export function LettersView({
       refreshThread(effectiveId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveId, user.id, useFs]);
+  }, [effectiveId, user.id, useFs, activeExchangeStatus]);
 
   const syncMatch = (updated: MatchSummaryView) => {
     setActiveMatch(updated);

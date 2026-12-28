@@ -76,26 +76,144 @@ function makeDemoPortraitSvg(params: {
 </svg>`;
 }
 
-function seedAudioAndPhoto(
-  id: string,
-  seed: number,
-  durationSec: number,
-  baseFreqHz: number,
-  portrait: Parameters<typeof makeDemoPortraitSvg>[0]
-) {
+type SeedPortraitParams = Parameters<typeof makeDemoPortraitSvg>[0];
+interface SeedAudioSpec {
+  seed: number;
+  durationSec: number;
+  baseFreqHz: number;
+}
+interface SeedAudioAsset {
+  buffer: Buffer;
+  durationSec: number;
+  rmsLevel: number;
+  silenceRatio: number;
+  waveformPeaks: number[];
+}
+interface SeedMediaCache {
+  audio: Map<string, SeedAudioAsset>;
+  photos: Map<string, Buffer>;
+}
+
+const SEED_AUDIO_SPECS: Record<string, SeedAudioSpec> = {
+  'demo-aanya.wav': { seed: 1, durationSec: 18, baseFreqHz: 293.66 },
+  'demo-rohan.wav': { seed: 2, durationSec: 22, baseFreqHz: 220.0 },
+  'demo-meera.wav': { seed: 3, durationSec: 19, baseFreqHz: 329.63 },
+  'demo-kabir.wav': { seed: 4, durationSec: 24, baseFreqHz: 196.0 },
+  'demo-tara.wav': { seed: 5, durationSec: 16, baseFreqHz: 349.23 },
+  'demo-dev.wav': { seed: 6, durationSec: 20, baseFreqHz: 246.94 },
+  'demo-aanya-qa.wav': { seed: 11, durationSec: 14, baseFreqHz: 311.13 },
+  'demo-rohan-qa.wav': { seed: 12, durationSec: 15, baseFreqHz: 233.08 },
+};
+
+const SEED_PORTRAIT_SPECS: Record<string, SeedPortraitParams> = {
+  'demo-aanya.svg': {
+    name: 'Aanya',
+    bg1: '#89917B',
+    bg2: '#49362D',
+    accent: '#A66F70',
+    hairColor: '#30312E',
+    motif: 'books',
+  },
+  'demo-rohan.svg': {
+    name: 'Rohan',
+    bg1: '#49362D',
+    bg2: '#30312E',
+    accent: '#89917B',
+    hairColor: '#2B221E',
+    motif: 'stars',
+  },
+  'demo-meera.svg': {
+    name: 'Meera',
+    bg1: '#A66F70',
+    bg2: '#49362D',
+    accent: '#89917B',
+    hairColor: '#3B2B26',
+    motif: 'botanical',
+  },
+  'demo-kabir.svg': {
+    name: 'Kabir',
+    bg1: '#806B58',
+    bg2: '#30312E',
+    accent: '#A66F70',
+    hairColor: '#262321',
+    motif: 'music',
+  },
+  'demo-tara.svg': {
+    name: 'Tara',
+    bg1: '#89917B',
+    bg2: '#806B58',
+    accent: '#49362D',
+    hairColor: '#302521',
+    motif: 'coffee',
+  },
+  'demo-dev.svg': {
+    name: 'Dev',
+    bg1: '#30312E',
+    bg2: '#49362D',
+    accent: '#89917B',
+    hairColor: '#1E1B1A',
+    motif: 'waves',
+  },
+};
+
+let seedMediaCache: SeedMediaCache | null = null;
+let baseDemoSeedStore: StoreSchema | null = null;
+
+function getSeedMediaCache(): SeedMediaCache {
+  if (seedMediaCache) return seedMediaCache;
+  const audio = new Map<string, SeedAudioAsset>();
+  for (const [fileName, spec] of Object.entries(SEED_AUDIO_SPECS)) {
+    const wav = synthesizeDemoWav(spec);
+    audio.set(fileName, {
+      buffer: wav.buffer,
+      durationSec: wav.durationSec,
+      rmsLevel: wav.rmsLevel,
+      silenceRatio: wav.silenceRatio,
+      waveformPeaks: wav.waveformPeaks,
+    });
+  }
+  const photos = new Map<string, Buffer>();
+  for (const [fileName, params] of Object.entries(SEED_PORTRAIT_SPECS)) {
+    photos.set(fileName, Buffer.from(makeDemoPortraitSvg(params), 'utf8'));
+  }
+  seedMediaCache = { audio, photos };
+  return seedMediaCache;
+}
+
+/**
+ * Canonical, deterministic demo media. Seed audio and portraits are generated on demand,
+ * so every serverless instance can serve the exact same read-only demo baseline.
+ */
+export function getSeedMediaFile(fileName: string): { buffer: Buffer; contentType: string } | null {
+  if (!fileName || fileName !== path.basename(fileName)) return null;
+  const cache = getSeedMediaCache();
+  const audio = cache.audio.get(fileName);
+  if (audio) return { buffer: audio.buffer, contentType: 'audio/wav' };
+  const photo = cache.photos.get(fileName);
+  if (photo) return { buffer: photo, contentType: 'image/svg+xml' };
+  return null;
+}
+
+export function isSeedMediaFile(fileName: string): boolean {
+  if (!fileName || fileName !== path.basename(fileName)) return false;
+  return fileName in SEED_AUDIO_SPECS || fileName in SEED_PORTRAIT_SPECS;
+}
+
+function persistSeedMediaFiles(): void {
+  const cache = getSeedMediaCache();
+  for (const [fileName, asset] of cache.audio) {
+    fs.writeFileSync(path.join(AUDIO_DIR, fileName), asset.buffer);
+  }
+  for (const [fileName, buffer] of cache.photos) {
+    fs.writeFileSync(path.join(PHOTOS_DIR, fileName), buffer);
+  }
+}
+
+function seedAudioAndPhoto(id: string) {
   const fileName = `demo-${id}.wav`;
-  const audioPath = path.join(AUDIO_DIR, fileName);
-  const wav = synthesizeDemoWav({ seed, durationSec, baseFreqHz });
-  if (!fs.existsSync(audioPath)) {
-    fs.writeFileSync(audioPath, wav.buffer);
-  }
-
   const photoFile = `demo-${id}.svg`;
-  const photoPath = path.join(PHOTOS_DIR, photoFile);
-  if (!fs.existsSync(photoPath)) {
-    fs.writeFileSync(photoPath, makeDemoPortraitSvg(portrait), 'utf8');
-  }
-
+  const wav = getSeedMediaCache().audio.get(fileName);
+  if (!wav) throw new Error(`Missing seed audio asset: ${fileName}`);
   return {
     audioUrl: `/api/audio/${fileName}`,
     photoFile,
@@ -109,64 +227,33 @@ function seedAudioAndPhoto(
   };
 }
 
+/** Returns a fresh deep clone of the pristine demo baseline. Never touches data/store.json. */
+export function createDemoSeedSnapshot(): StoreSchema {
+  if (!baseDemoSeedStore) baseDemoSeedStore = buildDemoSeedStore();
+  return structuredClone(baseDemoSeedStore);
+}
+
+/** Local/non-serverless legacy store initialization. Demo sessions never call this. */
 export function createSeededStore(): StoreSchema {
   ensureDirs();
+  persistSeedMediaFiles();
+  return createDemoSeedSnapshot();
+}
+
+function buildDemoSeedStore(): StoreSchema {
   const createdBase = '2026-12-20T09:00:00.000Z';
 
-  const aanyaMedia = seedAudioAndPhoto('aanya', 1, 18, 293.66, {
-    name: 'Aanya',
-    bg1: '#89917B',
-    bg2: '#49362D',
-    accent: '#A66F70',
-    hairColor: '#30312E',
-    motif: 'books',
-  });
-  const rohanMedia = seedAudioAndPhoto('rohan', 2, 22, 220.0, {
-    name: 'Rohan',
-    bg1: '#49362D',
-    bg2: '#30312E',
-    accent: '#89917B',
-    hairColor: '#2B221E',
-    motif: 'stars',
-  });
-  const meeraMedia = seedAudioAndPhoto('meera', 3, 19, 329.63, {
-    name: 'Meera',
-    bg1: '#A66F70',
-    bg2: '#49362D',
-    accent: '#89917B',
-    hairColor: '#3B2B26',
-    motif: 'botanical',
-  });
-  const kabirMedia = seedAudioAndPhoto('kabir', 4, 24, 196.0, {
-    name: 'Kabir',
-    bg1: '#806B58',
-    bg2: '#30312E',
-    accent: '#A66F70',
-    hairColor: '#262321',
-    motif: 'music',
-  });
-  const taraMedia = seedAudioAndPhoto('tara', 5, 16, 349.23, {
-    name: 'Tara',
-    bg1: '#89917B',
-    bg2: '#806B58',
-    accent: '#49362D',
-    hairColor: '#302521',
-    motif: 'coffee',
-  });
-  const devMedia = seedAudioAndPhoto('dev', 6, 20, 246.94, {
-    name: 'Dev',
-    bg1: '#30312E',
-    bg2: '#49362D',
-    accent: '#89917B',
-    hairColor: '#1E1B1A',
-    motif: 'waves',
-  });
+  const aanyaMedia = seedAudioAndPhoto('aanya');
+  const rohanMedia = seedAudioAndPhoto('rohan');
+  const meeraMedia = seedAudioAndPhoto('meera');
+  const kabirMedia = seedAudioAndPhoto('kabir');
+  const taraMedia = seedAudioAndPhoto('tara');
+  const devMedia = seedAudioAndPhoto('dev');
 
   // Secondary Q&A audio clips
-  const aanyaQa = synthesizeDemoWav({ seed: 11, durationSec: 14, baseFreqHz: 311.13 });
-  fs.writeFileSync(path.join(AUDIO_DIR, 'demo-aanya-qa.wav'), aanyaQa.buffer);
-  const rohanQa = synthesizeDemoWav({ seed: 12, durationSec: 15, baseFreqHz: 233.08 });
-  fs.writeFileSync(path.join(AUDIO_DIR, 'demo-rohan-qa.wav'), rohanQa.buffer);
+  const seedAudio = getSeedMediaCache().audio;
+  const aanyaQa = seedAudio.get('demo-aanya-qa.wav')!;
+  const rohanQa = seedAudio.get('demo-rohan-qa.wav')!;
 
   return {
     users: [

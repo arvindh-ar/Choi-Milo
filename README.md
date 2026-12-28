@@ -26,16 +26,10 @@ This workspace started from a fresh React 19 + Vite + Express starter template (
 ## Environment variables
 Defined in `.env.example`:
 - `SARVAM_API_KEY` *(optional)*: Server-side key for Sarvam AI speech-to-text & language detection. Never exposed to the browser.
-- `SESSION_SECRET` *(optional)*: Secret for signing session cookies; falls back to a random in-memory secret per server boot when unset.
-
-## Commands
-```bash
-npm run dev     # Start full-stack Express + Vite server on port 3000
-npm run build   # Build frontend production bundle into dist/
-npm run start   # Run Express server
-npm run lint    # TypeScript type check (tsc --noEmit)
-npm test        # Run automated domain rule tests (node:test)
-```
+- `SESSION_SECRET` *(required on Vercel/serverless)*: Stable secret for signing real-member session cookies. Locally it falls back to a random per-boot secret; on serverless deployments real-member sign-in returns a configuration error if it is unset (demo mode still works).
+- `FIREBASE_SERVICE_ACCOUNT_JSON` **or** `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY` *(required on Vercel for demo sessions)*: Firebase Admin service-account credentials. Admin SDK uses Firestore (`demoSessions/{sessionToken}`) and Cloud Storage (`demo-sessions/{sessionToken}/...`) for shared serverless demo state and uploaded media. `FIREBASE_PROJECT_ID`, `FIREBASE_STORAGE_BUCKET`, and `FIREBASE_FIRESTORE_DATABASE_ID` default to the matching `VITE_FIREBASE_*` values when unset.
+- `DEMO_SESSION_TTL_MS` *(optional)*: Demo session expiry, default `86400000` (24 hours), refreshed on each demo write. Expired sessions are rejected immediately server-side and cleaned up.
+- `DEMO_SESSION_BACKEND` *(optional)*: `auto` (default: Firestore + Storage on Vercel, in-memory per-process locally), `memory`, or `firestore`.
 
 ## Demo mode instructions
 1. On the welcome screen, click **Enter Demo Mode**.
@@ -45,7 +39,28 @@ npm test        # Run automated domain rule tests (node:test)
 3. Use the **Demo Persona Switcher** in the sidebar (or mobile header) to switch between Aanya, Rohan, Meera, Kabir, Tara, Dev, and **Club Steward (Mod Demo)**.
 4. Demo audio clips are deterministic harmonic WAV placeholders clearly labelled *Demo audio sample* so every player works offline.
 
+## Per-browser-session demo sandboxes (Vercel-compatible)
+- Entering Demo Mode creates an opaque random demo token (`ds_<random>`) stored in an `HttpOnly`, `SameSite` browser-session cookie (no `Max-Age`/`Expires`, so it ends with the browser session) and returned as `sessionToken` for bearer/iframe-safe API calls.
+- On Vercel, demo state lives in Firestore at `demoSessions/{sessionToken}` with an optimistic `version`, `activePersonaId`, cloned `state`, and `expiresAt`. Uploaded demo audio/photos/evidence live in Cloud Storage under `demo-sessions/{sessionToken}/`.
+- The same browser session and its tabs share one sandbox; switching personas reuses the token and sandbox. A new browser/private window starts from the pristine deterministic seed. Logout deletes the Firestore demo session and its Storage media. Real-member accounts keep their existing persistent store and are never moved into demo sandboxes.
+- One-time Firebase setup:
+  1. Deploy `firestore.rules` (global default-deny already blocks all client access to `demoSessions/**`; Admin SDK bypasses rules).
+  2. Enable a Firestore TTL policy on collection group `demoSessions`, field `expiresAt` (the API still rejects expired sessions immediately if TTL cleanup has not run yet).
+  3. Keep the Cloud Storage bucket private. Optionally add an Object Lifecycle rule deleting objects under prefix `demo-sessions/` older than 2 days as a safety net (see `storage.rules` for default-deny client rules).
+  4. Set `SESSION_SECRET` and the Firebase Admin credentials in Vercel environment variables, then redeploy. Demo session creation fails clearly with HTTP 503 if Admin credentials are missing.
+- Locally (`npm run dev`), demo sessions use an isolated in-memory backend by default so `data/store.json` is never touched by demo traffic; real-member local accounts still persist in `data/store.json`.
+
+## Commands
+```bash
+npm run dev     # Start full-stack Express + Vite server on port 3000
+npm run build   # Build frontend production bundle into dist/
+npm run build:api # Bundle the Vercel serverless API into api/index.js
+npm run start   # Run Express server
+npm run lint    # TypeScript type check (tsc --noEmit)
+npm test        # Run domain rule + demo-session isolation tests (node:test)
+```
+
 ## Known prototype limitations
-- Persistence uses an atomic server-side JSON store (`data/store.json`) and local filesystem directories (`data/audio/`, `data/photos/`, `data/evidence/`), ideal for local hackathon prototypes rather than multi-instance production hosting.
+- Local/legacy real-member persistence uses an atomic server-side JSON store (`data/store.json`) and local filesystem directories (`data/audio/`, `data/photos/`, `data/evidence/`); on Vercel serverless the global real-member store path (`/tmp`) is instance-local, so set up shared storage for real accounts before relying on them in production. Demo mode is fully shared via Firestore + Cloud Storage.
 - Real-time message updates refresh on navigation/action rather than via WebSockets.
 - Sarvam AI live transcription requires setting `SARVAM_API_KEY` in the server environment.

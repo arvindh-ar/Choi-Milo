@@ -227,11 +227,43 @@ describe('Choi Milo core business rules', () => {
     const msg = sendMessage(store, match.id, 'u-a', { kind: 'text', text: 'Hello properly!' });
     assert.equal(msg.text, 'Hello properly!');
 
+    const unlockedSummary = buildMatchSummary(store, match, 'u-a');
+    assert.equal(unlockedSummary.exchangeStatus, 'unlocked');
+    assert.equal(unlockedSummary.lastMessage?.id, msg.id);
+
     // Non-participant is always rejected
     assert.throws(
       () => assertMessagingAllowed(store, match.id, 'u-c'),
       (err: unknown) => err instanceof DomainError && err.statusCode === 403
     );
+  });
+
+  it('never exposes previews or unlocked status while conversation is locked', () => {
+    const store = makeFixtureStore();
+    recordDiscoveryAction(store, 'u-a', 'u-b', 'like', 'letters');
+    const { match } = recordDiscoveryAction(store, 'u-b', 'u-a', 'like', 'gallery');
+    assert.ok(match);
+
+    // Even if all Q&A fields and a stale message exist, the explicit lock flag wins.
+    match.questionExchange = {
+      questionFromA: 'Question from A?',
+      questionFromB: 'Question from B?',
+      answerByA: { text: 'Answer from A.', submittedAt: '2026-12-20T00:01:00.000Z' },
+      answerByB: { text: 'Answer from B.', submittedAt: '2026-12-20T00:02:00.000Z' },
+      conversationUnlocked: false,
+    };
+    store.messages.push({
+      id: 'msg-locked',
+      matchId: match.id,
+      senderId: 'u-a',
+      kind: 'text',
+      text: 'This must not leak as a preview.',
+      createdAt: '2026-12-20T00:03:00.000Z',
+    });
+
+    const lockedSummary = buildMatchSummary(store, match, 'u-b');
+    assert.equal(lockedSummary.exchangeStatus, 'waiting_their_answer');
+    assert.equal(lockedSummary.lastMessage, undefined);
   });
 
   it('enforces mutual photo reveal and allows withdrawing consent before reveal', () => {

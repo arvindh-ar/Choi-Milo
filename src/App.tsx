@@ -19,7 +19,13 @@ import type {
   PublicProfile,
   VoiceRecording,
 } from '../shared/types.ts';
-import { api, type DemoPersonaSummary, type SelfUser } from './lib/api.ts';
+import {
+  api,
+  setMemorySessionToken,
+  setUnauthorizedHandler,
+  type DemoPersonaSummary,
+  type SelfUser,
+} from './lib/api.ts';
 import { DiscoverView } from './components/DiscoverView.tsx';
 import { HomeView } from './components/HomeView.tsx';
 import { VintageAvatar } from './components/Illustrations.tsx';
@@ -93,7 +99,7 @@ export default function App() {
     }, 4500);
   };
 
-  const loadUserWorkspace = async (preserveUser?: SelfUser) => {
+  const loadUserWorkspace = async () => {
     setRetryingPersonas(true);
     setBootstrapError(null);
     try {
@@ -103,9 +109,16 @@ export default function App() {
       setMyRecordings(boot.myRecordings);
       setMyAnswers(boot.myAnswers);
       setSarvamConfigured(boot.sarvamConfigured);
-      const effectiveUser = boot.user ?? preserveUser ?? null;
-      setUser(effectiveUser);
-      if (effectiveUser) {
+      if (boot.sessionToken) {
+        setMemorySessionToken(boot.sessionToken);
+      } else if (!boot.user) {
+        setMemorySessionToken(null);
+      }
+      // Never preserve a stale local user when the server has no valid session:
+      // an expired/demo-free session must return to persona selection instead of
+      // showing a shell whose protected API calls all fail with 401.
+      setUser(boot.user);
+      if (boot.user) {
         const [matchRes, savedRes] = await Promise.all([
           api.getMatches().catch(() => ({ matches: [] })),
           api.getSaved().catch(() => ({ profiles: [] })),
@@ -131,6 +144,22 @@ export default function App() {
       setBooting(false);
     }
   };
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      const msg = 'Your session ended. Choose a demo persona or sign in to continue.';
+      setUser(null);
+      setMatches([]);
+      setSavedProfiles([]);
+      setSelectedMatchId(null);
+      setActiveTab('home');
+      setNotice({ msg, tone: 'error' });
+      window.setTimeout(() => {
+        setNotice((curr) => (curr?.msg === msg ? null : curr));
+      }, 4500);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
 
   useEffect(() => {
     testConnection().catch(() => undefined);
@@ -173,7 +202,7 @@ export default function App() {
   const handleAuthenticated = async (signedInUser: SelfUser) => {
     setUser(signedInUser);
     setSelectedMatchId(null);
-    await loadUserWorkspace(signedInUser);
+    await loadUserWorkspace();
     setActiveTab(signedInUser.role === 'moderator' ? 'safety' : 'home');
   };
 
@@ -250,7 +279,13 @@ export default function App() {
     { id: 'profile', label: 'Profile', mobileLabel: 'Profile', icon: <UserIcon className="h-[18px] w-[18px]" /> },
   ];
 
-  const pendingMatches = matches.filter((m) => m.exchangeStatus !== 'unlocked' && !m.match.closedAt).length;
+  // Only count locked matches where the current user still owes a question or answer.
+  // This is a Q&A task badge, not an unread-message notification.
+  const pendingExchangeActions = matches.filter(
+    (m) =>
+      !m.match.closedAt &&
+      (m.exchangeStatus === 'waiting_your_question' || m.exchangeStatus === 'waiting_your_answer')
+  ).length;
 
   return (
     <div className="min-h-[100dvh] md:flex">
@@ -274,12 +309,17 @@ export default function App() {
           <nav aria-label="Primary navigation" className="space-y-1.5">
             {navItems.map((item) => {
               const active = activeTab === item.id;
+              const lettersPending = item.id === 'letters' ? pendingExchangeActions : 0;
+              const itemTitle =
+                lettersPending > 0
+                  ? `${item.label} — ${lettersPending} question exchange${lettersPending === 1 ? '' : 's'} waiting on you`
+                  : item.label;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  title={item.label}
-                  aria-label={item.label}
+                  title={itemTitle}
+                  aria-label={itemTitle}
                   onClick={() => setActiveTab(item.id)}
                   className={`relative flex w-full items-center justify-center lg:justify-between rounded-2xl px-2.5 lg:px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer min-h-[44px] ${
                     active
@@ -291,10 +331,10 @@ export default function App() {
                     {item.icon}
                     <span className="hidden whitespace-nowrap lg:inline">{item.label}</span>
                   </span>
-                  {item.id === 'letters' && pendingMatches > 0 && (
+                  {lettersPending > 0 && (
                     <>
                       <span className="hidden font-mono text-[11px] tabular-nums opacity-85 lg:inline">
-                        {pendingMatches}
+                        {lettersPending}
                       </span>
                       <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-[#A96B63] lg:hidden" />
                     </>
@@ -586,10 +626,17 @@ export default function App() {
       >
         {navItems.map((item) => {
           const active = activeTab === item.id;
+          const lettersPending = item.id === 'letters' ? pendingExchangeActions : 0;
+          const itemTitle =
+            lettersPending > 0
+              ? `${item.mobileLabel} — ${lettersPending} question exchange${lettersPending === 1 ? '' : 's'} waiting on you`
+              : item.mobileLabel;
           return (
             <button
               key={item.id}
               type="button"
+              title={itemTitle}
+              aria-label={itemTitle}
               onClick={() => setActiveTab(item.id)}
               className={`relative flex min-h-[58px] flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-medium whitespace-nowrap cursor-pointer ${
                 active ? 'text-[#4E372D] dark:text-[#F3E3D4]' : 'text-[var(--text-muted)]'
@@ -597,7 +644,7 @@ export default function App() {
             >
               {item.icon}
               <span className="truncate max-w-full">{item.mobileLabel}</span>
-              {item.id === 'letters' && pendingMatches > 0 && (
+              {lettersPending > 0 && (
                 <span className="absolute top-2 right-[22%] h-2 w-2 rounded-full bg-[#A96B63]" />
               )}
             </button>

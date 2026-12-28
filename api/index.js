@@ -680,6 +680,7 @@ function buildMatchSummary(store, match, viewerId) {
     else if (!myAnswer) exchangeStatus = "waiting_your_answer";
     else exchangeStatus = "waiting_their_answer";
   }
+  const conversationUnlocked = Boolean(qe.conversationUnlocked);
   const matchMessages = store.messages.filter((m) => m.matchId === match.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const milestones = store.milestones.filter((ms) => ms.matchId === match.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const myMeetConsent = myRole === "A" ? match.meetingInterest.userAConsent : match.meetingInterest.userBConsent;
@@ -695,7 +696,8 @@ function buildMatchSummary(store, match, viewerId) {
     exchangeStatus,
     myMeetConsent,
     theirMeetConsent,
-    lastMessage: matchMessages[matchMessages.length - 1],
+    // Previews must obey the same unlock gate as the message thread.
+    lastMessage: conversationUnlocked ? matchMessages[matchMessages.length - 1] : void 0,
     milestones,
     // Strictly server-gated: NEVER include partnerPhotoUrl unless mutually revealed
     partnerPhotoUrl: match.meetingInterest.photosRevealed && partnerUser.privatePhotoPath ? `/api/matches/${match.id}/photos/${partnerUser.id}` : void 0,
@@ -861,34 +863,113 @@ var init_recommendation = __esm({
   }
 });
 
-// server/firebaseAuth.ts
+// server/firebaseAdmin.ts
 import fs from "node:fs";
 import path from "node:path";
-function getProjectId() {
-  const envProjectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || "";
-  if (envProjectId && envProjectId !== "remixed-project-id") {
-    return envProjectId;
-  }
+function readFirebaseFileConfig() {
+  if (cachedFileConfig !== void 0) return cachedFileConfig;
   try {
     const cfgPath = path.resolve(process.cwd(), "firebase-applet-config.json");
-    if (!fs.existsSync(cfgPath)) return null;
-    const raw = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-    if (!raw.projectId || raw.projectId === "remixed-project-id") return null;
-    return raw.projectId;
+    if (!fs.existsSync(cfgPath)) {
+      cachedFileConfig = null;
+      return null;
+    }
+    cachedFileConfig = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    return cachedFileConfig;
   } catch {
+    cachedFileConfig = null;
     return null;
   }
 }
-async function ensureAdminApp() {
-  const { getApp: getApp2, getApps, initializeApp } = await import("firebase-admin/app");
-  const projectId = getProjectId();
+function usableValue(value) {
+  const trimmed = value?.trim() || "";
+  if (!trimmed || trimmed === "remixed-project-id" || trimmed === "MY_FIREBASE_PROJECT_ID") {
+    return null;
+  }
+  return trimmed;
+}
+function getFirebaseProjectId() {
+  return usableValue(process.env.FIREBASE_PROJECT_ID) || usableValue(process.env.VITE_FIREBASE_PROJECT_ID) || usableValue(readFirebaseFileConfig()?.projectId);
+}
+function getFirebaseStorageBucketName() {
+  return usableValue(process.env.FIREBASE_STORAGE_BUCKET) || usableValue(process.env.VITE_FIREBASE_STORAGE_BUCKET) || usableValue(readFirebaseFileConfig()?.storageBucket);
+}
+function getFirestoreDatabaseId() {
+  return usableValue(process.env.FIREBASE_FIRESTORE_DATABASE_ID) || usableValue(process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID) || usableValue(readFirebaseFileConfig()?.firestoreDatabaseId) || "(default)";
+}
+function loadFirebaseServiceAccount() {
+  const rawJson = usableValue(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) || usableValue(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
+  if (rawJson) {
+    const normalized = rawJson.replace(/^'|'$/g, "");
+    const parsed = JSON.parse(normalized);
+    if (typeof parsed.private_key === "string") {
+      parsed.private_key = parsed.private_key.replace(/\\n/g, "\n");
+    }
+    return parsed;
+  }
+  const clientEmail = usableValue(process.env.FIREBASE_CLIENT_EMAIL);
+  const privateKey = usableValue(process.env.FIREBASE_PRIVATE_KEY);
+  if (clientEmail && privateKey) {
+    const serviceAccount = {
+      client_email: clientEmail,
+      private_key: privateKey.replace(/\\n/g, "\n")
+    };
+    const projectId = getFirebaseProjectId();
+    if (projectId) serviceAccount.project_id = projectId;
+    return serviceAccount;
+  }
+  return null;
+}
+function hasFirebaseAdminDataCredentials() {
+  try {
+    if (loadFirebaseServiceAccount()) return true;
+  } catch {
+    return true;
+  }
+  return Boolean(usableValue(process.env.GOOGLE_APPLICATION_CREDENTIALS));
+}
+async function getFirebaseAdminApp() {
+  const { getApp: getApp2, getApps, initializeApp, cert } = await import("firebase-admin/app");
+  if (getApps().length) return getApp2();
+  const projectId = getFirebaseProjectId();
   if (!projectId) {
     throw new Error("Firebase project configuration is missing or incomplete.");
   }
-  return getApps().length ? getApp2() : initializeApp({ projectId });
+  const options = { projectId };
+  const bucket = getFirebaseStorageBucketName();
+  if (bucket) options.storageBucket = bucket;
+  const serviceAccount = loadFirebaseServiceAccount();
+  if (serviceAccount) {
+    options.credential = cert(serviceAccount);
+  }
+  return initializeApp(options);
 }
+async function getAdminFirestore() {
+  const app2 = await getFirebaseAdminApp();
+  const { getFirestore } = await import("firebase-admin/firestore");
+  const databaseId = getFirestoreDatabaseId();
+  return databaseId && databaseId !== "(default)" ? getFirestore(app2, databaseId) : getFirestore(app2);
+}
+async function getAdminStorageBucket() {
+  const app2 = await getFirebaseAdminApp();
+  const bucketName = getFirebaseStorageBucketName();
+  if (!bucketName) {
+    throw new Error(
+      "Firebase Storage bucket is not configured. Set FIREBASE_STORAGE_BUCKET (or VITE_FIREBASE_STORAGE_BUCKET) on the server."
+    );
+  }
+  const { getStorage } = await import("firebase-admin/storage");
+  return getStorage(app2).bucket(bucketName);
+}
+var cachedFileConfig;
+var init_firebaseAdmin = __esm({
+  "server/firebaseAdmin.ts"() {
+  }
+});
+
+// server/firebaseAuth.ts
 async function verifyFirebaseIdToken(idToken) {
-  const app2 = await ensureAdminApp();
+  const app2 = await getFirebaseAdminApp();
   const { getAuth } = await import("firebase-admin/auth");
   const decoded = await getAuth(app2).verifyIdToken(idToken);
   return {
@@ -902,6 +983,7 @@ async function verifyFirebaseIdToken(idToken) {
 }
 var init_firebaseAuth = __esm({
   "server/firebaseAuth.ts"() {
+    init_firebaseAdmin();
   }
 });
 
@@ -1941,18 +2023,53 @@ function makeDemoPortraitSvg(params) {
   <text x="200" y="425" font-family="Georgia, serif" font-size="16" fill="#EEE8DA" text-anchor="middle">${name} \xB7 Private Demo Photo</text>
 </svg>`;
 }
-function seedAudioAndPhoto(id, seed, durationSec, baseFreqHz, portrait) {
+function getSeedMediaCache() {
+  if (seedMediaCache) return seedMediaCache;
+  const audio = /* @__PURE__ */ new Map();
+  for (const [fileName, spec] of Object.entries(SEED_AUDIO_SPECS)) {
+    const wav = synthesizeDemoWav(spec);
+    audio.set(fileName, {
+      buffer: wav.buffer,
+      durationSec: wav.durationSec,
+      rmsLevel: wav.rmsLevel,
+      silenceRatio: wav.silenceRatio,
+      waveformPeaks: wav.waveformPeaks
+    });
+  }
+  const photos = /* @__PURE__ */ new Map();
+  for (const [fileName, params] of Object.entries(SEED_PORTRAIT_SPECS)) {
+    photos.set(fileName, Buffer.from(makeDemoPortraitSvg(params), "utf8"));
+  }
+  seedMediaCache = { audio, photos };
+  return seedMediaCache;
+}
+function getSeedMediaFile(fileName) {
+  if (!fileName || fileName !== path2.basename(fileName)) return null;
+  const cache = getSeedMediaCache();
+  const audio = cache.audio.get(fileName);
+  if (audio) return { buffer: audio.buffer, contentType: "audio/wav" };
+  const photo = cache.photos.get(fileName);
+  if (photo) return { buffer: photo, contentType: "image/svg+xml" };
+  return null;
+}
+function isSeedMediaFile(fileName) {
+  if (!fileName || fileName !== path2.basename(fileName)) return false;
+  return fileName in SEED_AUDIO_SPECS || fileName in SEED_PORTRAIT_SPECS;
+}
+function persistSeedMediaFiles() {
+  const cache = getSeedMediaCache();
+  for (const [fileName, asset] of cache.audio) {
+    fs2.writeFileSync(path2.join(AUDIO_DIR, fileName), asset.buffer);
+  }
+  for (const [fileName, buffer] of cache.photos) {
+    fs2.writeFileSync(path2.join(PHOTOS_DIR, fileName), buffer);
+  }
+}
+function seedAudioAndPhoto(id) {
   const fileName = `demo-${id}.wav`;
-  const audioPath = path2.join(AUDIO_DIR, fileName);
-  const wav = synthesizeDemoWav({ seed, durationSec, baseFreqHz });
-  if (!fs2.existsSync(audioPath)) {
-    fs2.writeFileSync(audioPath, wav.buffer);
-  }
   const photoFile = `demo-${id}.svg`;
-  const photoPath = path2.join(PHOTOS_DIR, photoFile);
-  if (!fs2.existsSync(photoPath)) {
-    fs2.writeFileSync(photoPath, makeDemoPortraitSvg(portrait), "utf8");
-  }
+  const wav = getSeedMediaCache().audio.get(fileName);
+  if (!wav) throw new Error(`Missing seed audio asset: ${fileName}`);
   return {
     audioUrl: `/api/audio/${fileName}`,
     photoFile,
@@ -1965,61 +2082,26 @@ function seedAudioAndPhoto(id, seed, durationSec, baseFreqHz, portrait) {
     }
   };
 }
+function createDemoSeedSnapshot() {
+  if (!baseDemoSeedStore) baseDemoSeedStore = buildDemoSeedStore();
+  return structuredClone(baseDemoSeedStore);
+}
 function createSeededStore() {
   ensureDirs();
+  persistSeedMediaFiles();
+  return createDemoSeedSnapshot();
+}
+function buildDemoSeedStore() {
   const createdBase = "2026-12-20T09:00:00.000Z";
-  const aanyaMedia = seedAudioAndPhoto("aanya", 1, 18, 293.66, {
-    name: "Aanya",
-    bg1: "#89917B",
-    bg2: "#49362D",
-    accent: "#A66F70",
-    hairColor: "#30312E",
-    motif: "books"
-  });
-  const rohanMedia = seedAudioAndPhoto("rohan", 2, 22, 220, {
-    name: "Rohan",
-    bg1: "#49362D",
-    bg2: "#30312E",
-    accent: "#89917B",
-    hairColor: "#2B221E",
-    motif: "stars"
-  });
-  const meeraMedia = seedAudioAndPhoto("meera", 3, 19, 329.63, {
-    name: "Meera",
-    bg1: "#A66F70",
-    bg2: "#49362D",
-    accent: "#89917B",
-    hairColor: "#3B2B26",
-    motif: "botanical"
-  });
-  const kabirMedia = seedAudioAndPhoto("kabir", 4, 24, 196, {
-    name: "Kabir",
-    bg1: "#806B58",
-    bg2: "#30312E",
-    accent: "#A66F70",
-    hairColor: "#262321",
-    motif: "music"
-  });
-  const taraMedia = seedAudioAndPhoto("tara", 5, 16, 349.23, {
-    name: "Tara",
-    bg1: "#89917B",
-    bg2: "#806B58",
-    accent: "#49362D",
-    hairColor: "#302521",
-    motif: "coffee"
-  });
-  const devMedia = seedAudioAndPhoto("dev", 6, 20, 246.94, {
-    name: "Dev",
-    bg1: "#30312E",
-    bg2: "#49362D",
-    accent: "#89917B",
-    hairColor: "#1E1B1A",
-    motif: "waves"
-  });
-  const aanyaQa = synthesizeDemoWav({ seed: 11, durationSec: 14, baseFreqHz: 311.13 });
-  fs2.writeFileSync(path2.join(AUDIO_DIR, "demo-aanya-qa.wav"), aanyaQa.buffer);
-  const rohanQa = synthesizeDemoWav({ seed: 12, durationSec: 15, baseFreqHz: 233.08 });
-  fs2.writeFileSync(path2.join(AUDIO_DIR, "demo-rohan-qa.wav"), rohanQa.buffer);
+  const aanyaMedia = seedAudioAndPhoto("aanya");
+  const rohanMedia = seedAudioAndPhoto("rohan");
+  const meeraMedia = seedAudioAndPhoto("meera");
+  const kabirMedia = seedAudioAndPhoto("kabir");
+  const taraMedia = seedAudioAndPhoto("tara");
+  const devMedia = seedAudioAndPhoto("dev");
+  const seedAudio = getSeedMediaCache().audio;
+  const aanyaQa = seedAudio.get("demo-aanya-qa.wav");
+  const rohanQa = seedAudio.get("demo-rohan-qa.wav");
   return {
     users: [
       {
@@ -2843,7 +2925,7 @@ function saveStore(store) {
   fs2.writeFileSync(tmpFile, JSON.stringify(store, null, 2), "utf8");
   fs2.renameSync(tmpFile, STORE_FILE);
 }
-var IS_SERVERLESS, DATA_DIR, STORE_FILE, AUDIO_DIR, PHOTOS_DIR, EVIDENCE_DIR, cachedStore;
+var IS_SERVERLESS, DATA_DIR, STORE_FILE, AUDIO_DIR, PHOTOS_DIR, EVIDENCE_DIR, SEED_AUDIO_SPECS, SEED_PORTRAIT_SPECS, seedMediaCache, baseDemoSeedStore, cachedStore;
 var init_store = __esm({
   "server/store.ts"() {
     init_types();
@@ -2856,7 +2938,457 @@ var init_store = __esm({
     AUDIO_DIR = path2.join(DATA_DIR, "audio");
     PHOTOS_DIR = path2.join(DATA_DIR, "photos");
     EVIDENCE_DIR = path2.join(DATA_DIR, "evidence");
+    SEED_AUDIO_SPECS = {
+      "demo-aanya.wav": { seed: 1, durationSec: 18, baseFreqHz: 293.66 },
+      "demo-rohan.wav": { seed: 2, durationSec: 22, baseFreqHz: 220 },
+      "demo-meera.wav": { seed: 3, durationSec: 19, baseFreqHz: 329.63 },
+      "demo-kabir.wav": { seed: 4, durationSec: 24, baseFreqHz: 196 },
+      "demo-tara.wav": { seed: 5, durationSec: 16, baseFreqHz: 349.23 },
+      "demo-dev.wav": { seed: 6, durationSec: 20, baseFreqHz: 246.94 },
+      "demo-aanya-qa.wav": { seed: 11, durationSec: 14, baseFreqHz: 311.13 },
+      "demo-rohan-qa.wav": { seed: 12, durationSec: 15, baseFreqHz: 233.08 }
+    };
+    SEED_PORTRAIT_SPECS = {
+      "demo-aanya.svg": {
+        name: "Aanya",
+        bg1: "#89917B",
+        bg2: "#49362D",
+        accent: "#A66F70",
+        hairColor: "#30312E",
+        motif: "books"
+      },
+      "demo-rohan.svg": {
+        name: "Rohan",
+        bg1: "#49362D",
+        bg2: "#30312E",
+        accent: "#89917B",
+        hairColor: "#2B221E",
+        motif: "stars"
+      },
+      "demo-meera.svg": {
+        name: "Meera",
+        bg1: "#A66F70",
+        bg2: "#49362D",
+        accent: "#89917B",
+        hairColor: "#3B2B26",
+        motif: "botanical"
+      },
+      "demo-kabir.svg": {
+        name: "Kabir",
+        bg1: "#806B58",
+        bg2: "#30312E",
+        accent: "#A66F70",
+        hairColor: "#262321",
+        motif: "music"
+      },
+      "demo-tara.svg": {
+        name: "Tara",
+        bg1: "#89917B",
+        bg2: "#806B58",
+        accent: "#49362D",
+        hairColor: "#302521",
+        motif: "coffee"
+      },
+      "demo-dev.svg": {
+        name: "Dev",
+        bg1: "#30312E",
+        bg2: "#49362D",
+        accent: "#89917B",
+        hairColor: "#1E1B1A",
+        motif: "waves"
+      }
+    };
+    seedMediaCache = null;
+    baseDemoSeedStore = null;
     cachedStore = null;
+  }
+});
+
+// server/demoSessions.ts
+import crypto3 from "node:crypto";
+import path3 from "node:path";
+function isDemoSessionToken(token) {
+  return typeof token === "string" && DEMO_TOKEN_PATTERN.test(token);
+}
+function generateDemoSessionToken() {
+  return `${DEMO_SESSION_TOKEN_PREFIX}${crypto3.randomBytes(32).toString("base64url")}`;
+}
+function contentTypeForFileName(fileName) {
+  switch (path3.extname(fileName).toLowerCase()) {
+    case ".wav":
+      return "audio/wav";
+    case ".webm":
+      return "audio/webm";
+    case ".ogg":
+      return "audio/ogg";
+    case ".m4a":
+      return "audio/mp4";
+    case ".mp3":
+      return "audio/mpeg";
+    case ".svg":
+      return "image/svg+xml";
+    case ".png":
+      return "image/png";
+    case ".webp":
+      return "image/webp";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    default:
+      return "application/octet-stream";
+  }
+}
+function toMillis(value) {
+  if (typeof value === "number") return value;
+  if (value instanceof Date) return value.getTime();
+  if (value && typeof value === "object") {
+    const maybe = value;
+    if (typeof maybe.toMillis === "function") return maybe.toMillis();
+    if (typeof maybe.seconds === "number") return maybe.seconds * 1e3;
+  }
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  return 0;
+}
+function jsonSafe(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+function assertSafeSessionId(sessionId) {
+  if (!isDemoSessionToken(sessionId)) {
+    throw new DemoSessionNotFoundError();
+  }
+}
+function isSafeFileName(fileName) {
+  return Boolean(fileName) && fileName === path3.basename(fileName) && !fileName.includes("..");
+}
+function assertSafeFileName(fileName) {
+  if (!isSafeFileName(fileName)) {
+    throw new Error("Invalid demo media file name.");
+  }
+}
+function createMemoryDemoSessionBackend() {
+  const records = /* @__PURE__ */ new Map();
+  return {
+    async create(record) {
+      if (records.has(record.sessionId)) throw new DemoSessionConflictError();
+      records.set(record.sessionId, structuredClone(record));
+    },
+    async get(sessionId) {
+      const found = records.get(sessionId);
+      return found ? structuredClone(found) : null;
+    },
+    async update(record, expectedVersion) {
+      const existing = records.get(record.sessionId);
+      if (!existing) throw new DemoSessionExpiredError();
+      if (existing.version !== expectedVersion) throw new DemoSessionConflictError();
+      records.set(record.sessionId, structuredClone(record));
+    },
+    async delete(sessionId) {
+      records.delete(sessionId);
+    }
+  };
+}
+function createMemoryDemoMediaBackend() {
+  const objects = /* @__PURE__ */ new Map();
+  const keyFor = (sessionId, fileName) => `${sessionId}/${fileName}`;
+  return {
+    async put(sessionId, fileName, buffer, contentType) {
+      assertSafeSessionId(sessionId);
+      assertSafeFileName(fileName);
+      objects.set(keyFor(sessionId, fileName), {
+        buffer: Buffer.from(buffer),
+        contentType
+      });
+    },
+    async get(sessionId, fileName) {
+      if (!isDemoSessionToken(sessionId) || !isSafeFileName(fileName)) return null;
+      const found = objects.get(keyFor(sessionId, fileName));
+      return found ? { buffer: Buffer.from(found.buffer), contentType: found.contentType } : null;
+    },
+    async delete(sessionId, fileName) {
+      if (!isDemoSessionToken(sessionId)) return;
+      assertSafeFileName(fileName);
+      objects.delete(keyFor(sessionId, fileName));
+    },
+    async deleteAll(sessionId) {
+      if (!isDemoSessionToken(sessionId)) return;
+      const prefix = `${sessionId}/`;
+      for (const key of Array.from(objects.keys())) {
+        if (key.startsWith(prefix)) objects.delete(key);
+      }
+    }
+  };
+}
+function createFirestoreDemoSessionBackend(deps) {
+  const getDb = deps?.getDb ?? getAdminFirestore;
+  const docRef = async (sessionId) => {
+    const db = await getDb();
+    return db.collection(DEMO_SESSION_COLLECTION).doc(sessionId);
+  };
+  const toDoc = (record) => ({
+    activePersonaId: record.activePersonaId,
+    state: jsonSafe(record.state),
+    version: record.version,
+    createdAt: new Date(record.createdAt),
+    updatedAt: new Date(record.updatedAt),
+    expiresAt: new Date(record.expiresAt)
+  });
+  const fromDoc = (sessionId, data) => {
+    if (!data) return null;
+    if (typeof data.activePersonaId !== "string" || typeof data.version !== "number" || !data.state || typeof data.state !== "object") {
+      return null;
+    }
+    return {
+      sessionId,
+      activePersonaId: data.activePersonaId,
+      state: data.state,
+      version: data.version,
+      createdAt: toMillis(data.createdAt),
+      updatedAt: toMillis(data.updatedAt),
+      expiresAt: toMillis(data.expiresAt)
+    };
+  };
+  return {
+    async create(record) {
+      assertSafeSessionId(record.sessionId);
+      const ref = await docRef(record.sessionId);
+      await ref.create(toDoc(record));
+    },
+    async get(sessionId) {
+      if (!isDemoSessionToken(sessionId)) return null;
+      const ref = await docRef(sessionId);
+      const snap = await ref.get();
+      if (!snap.exists) return null;
+      return fromDoc(sessionId, snap.data());
+    },
+    async update(record, expectedVersion) {
+      assertSafeSessionId(record.sessionId);
+      const db = await getDb();
+      const ref = await docRef(record.sessionId);
+      const now = Date.now();
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) throw new DemoSessionExpiredError();
+        const data = snap.data();
+        if (toMillis(data.expiresAt) <= now) throw new DemoSessionExpiredError();
+        if (data.version !== expectedVersion) throw new DemoSessionConflictError();
+        tx.set(ref, toDoc(record));
+      });
+    },
+    async delete(sessionId) {
+      if (!isDemoSessionToken(sessionId)) return;
+      const ref = await docRef(sessionId);
+      await ref.delete();
+    }
+  };
+}
+function createFirebaseStorageDemoMediaBackend(deps) {
+  const getBucket = deps?.getBucket ?? getAdminStorageBucket;
+  const objectPath = (sessionId, fileName) => {
+    assertSafeSessionId(sessionId);
+    assertSafeFileName(fileName);
+    return `${DEMO_MEDIA_PREFIX}/${sessionId}/${fileName}`;
+  };
+  return {
+    async put(sessionId, fileName, buffer, contentType) {
+      const bucket = await getBucket();
+      await bucket.file(objectPath(sessionId, fileName)).save(buffer, {
+        resumable: false,
+        contentType,
+        metadata: {
+          cacheControl: "private, no-store, max-age=0"
+        }
+      });
+    },
+    async get(sessionId, fileName) {
+      if (!isDemoSessionToken(sessionId) || !isSafeFileName(fileName)) return null;
+      const bucket = await getBucket();
+      const file = bucket.file(objectPath(sessionId, fileName));
+      const [exists] = await file.exists();
+      if (!exists) return null;
+      const [buffer] = await file.download();
+      const [metadata] = await file.getMetadata().catch(() => [{}]);
+      return {
+        buffer,
+        contentType: metadata && typeof metadata.contentType === "string" && metadata.contentType || contentTypeForFileName(fileName)
+      };
+    },
+    async delete(sessionId, fileName) {
+      if (!isDemoSessionToken(sessionId)) return;
+      const bucket = await getBucket();
+      await bucket.file(objectPath(sessionId, fileName)).delete({ ignoreNotFound: true });
+    },
+    async deleteAll(sessionId) {
+      if (!isDemoSessionToken(sessionId)) return;
+      const bucket = await getBucket();
+      const [files] = await bucket.getFiles({ prefix: `${DEMO_MEDIA_PREFIX}/${sessionId}/` });
+      await Promise.all(
+        files.map(
+          (file) => file.delete({ ignoreNotFound: true })
+        )
+      );
+    }
+  };
+}
+function parseTtlMs() {
+  const raw = Number(process.env.DEMO_SESSION_TTL_MS);
+  if (Number.isFinite(raw) && raw >= 1e3) return Math.floor(raw);
+  return DEFAULT_DEMO_SESSION_TTL_MS;
+}
+async function getDemoSessionService() {
+  if (defaultServicePromise) {
+    try {
+      return await defaultServicePromise;
+    } catch {
+      defaultServicePromise = null;
+    }
+  }
+  defaultServicePromise = (async () => {
+    const mode = (process.env.DEMO_SESSION_BACKEND || "").trim().toLowerCase();
+    const serverless = Boolean(
+      process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
+    );
+    const useFirestore = mode === "firestore" || mode !== "memory" && serverless;
+    const ttlMs = parseTtlMs();
+    if (useFirestore) {
+      if (!hasFirebaseAdminDataCredentials()) {
+        throw new DemoSessionConfigurationError(
+          "Demo sessions require Firebase Admin credentials. Set FIREBASE_SERVICE_ACCOUNT_JSON (or FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY) in the server environment."
+        );
+      }
+      const bucket = await getAdminStorageBucket().catch((err) => {
+        const message = err instanceof Error ? err.message : "Firebase Storage is not configured.";
+        throw new DemoSessionConfigurationError(message);
+      });
+      if (!bucket) {
+        throw new DemoSessionConfigurationError("Firebase Storage bucket is not configured.");
+      }
+      return new DemoSessionService(
+        createFirestoreDemoSessionBackend(),
+        createFirebaseStorageDemoMediaBackend(),
+        { ttlMs }
+      );
+    }
+    return new DemoSessionService(
+      createMemoryDemoSessionBackend(),
+      createMemoryDemoMediaBackend(),
+      { ttlMs }
+    );
+  })();
+  return defaultServicePromise;
+}
+var DEMO_SESSION_TOKEN_PREFIX, DEFAULT_DEMO_SESSION_TTL_MS, DEMO_TOKEN_PATTERN, DEMO_SESSION_COLLECTION, DEMO_MEDIA_PREFIX, DemoSessionConflictError, DemoSessionExpiredError, DemoSessionNotFoundError, DemoSessionConfigurationError, DemoSessionService, defaultServicePromise;
+var init_demoSessions = __esm({
+  "server/demoSessions.ts"() {
+    init_firebaseAdmin();
+    init_store();
+    DEMO_SESSION_TOKEN_PREFIX = "ds_";
+    DEFAULT_DEMO_SESSION_TTL_MS = 24 * 60 * 60 * 1e3;
+    DEMO_TOKEN_PATTERN = /^ds_[A-Za-z0-9_-]{32,64}$/;
+    DEMO_SESSION_COLLECTION = "demoSessions";
+    DEMO_MEDIA_PREFIX = "demo-sessions";
+    DemoSessionConflictError = class extends Error {
+      constructor(message = "The demo session was updated in another tab. Please refresh and try again.") {
+        super(message);
+        this.name = "DemoSessionConflictError";
+      }
+    };
+    DemoSessionExpiredError = class extends Error {
+      constructor(message = "Your demo session expired. Choose a demo persona to start a fresh session.") {
+        super(message);
+        this.name = "DemoSessionExpiredError";
+      }
+    };
+    DemoSessionNotFoundError = class extends Error {
+      constructor(message = "Demo persona not found.") {
+        super(message);
+        this.name = "DemoSessionNotFoundError";
+      }
+    };
+    DemoSessionConfigurationError = class extends Error {
+      constructor(message) {
+        super(message);
+        this.name = "DemoSessionConfigurationError";
+      }
+    };
+    DemoSessionService = class {
+      constructor(sessions, media, options = {}) {
+        this.sessions = sessions;
+        this.media = media;
+        this.ttlMs = options.ttlMs ?? DEFAULT_DEMO_SESSION_TTL_MS;
+        this.now = options.now ?? (() => Date.now());
+        this.generateId = options.generateId ?? generateDemoSessionToken;
+        this.seedFactory = options.seedFactory ?? createDemoSeedSnapshot;
+      }
+      async createSession(activePersonaId) {
+        const state = this.seedFactory();
+        const persona = state.users.find((u) => u.id === activePersonaId && u.isDemo);
+        if (!persona) throw new DemoSessionNotFoundError();
+        const timestamp = this.now();
+        const record = {
+          sessionId: this.generateId(),
+          activePersonaId: persona.id,
+          state,
+          version: 1,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          expiresAt: timestamp + this.ttlMs
+        };
+        await this.sessions.create(record);
+        return record;
+      }
+      async getSession(sessionId) {
+        if (!isDemoSessionToken(sessionId)) return null;
+        const record = await this.sessions.get(sessionId);
+        if (!record) return null;
+        if (record.expiresAt <= this.now()) {
+          await this.deleteSession(sessionId).catch(() => void 0);
+          return null;
+        }
+        const active = record.state.users.find(
+          (u) => u.id === record.activePersonaId && u.isDemo
+        );
+        if (!active) return null;
+        return record;
+      }
+      async saveSession(record, patch = {}) {
+        const timestamp = this.now();
+        if (record.expiresAt <= timestamp) {
+          throw new DemoSessionExpiredError();
+        }
+        const next = {
+          ...record,
+          activePersonaId: patch.activePersonaId ?? record.activePersonaId,
+          state: patch.state ?? record.state,
+          version: record.version + 1,
+          updatedAt: timestamp,
+          expiresAt: timestamp + this.ttlMs
+        };
+        await this.sessions.update(next, record.version);
+        return next;
+      }
+      async deleteSession(sessionId) {
+        if (!isDemoSessionToken(sessionId)) return;
+        const results = await Promise.allSettled([
+          this.sessions.delete(sessionId),
+          this.media.deleteAll(sessionId)
+        ]);
+        const rejected = results.find((r) => r.status === "rejected");
+        if (rejected) throw rejected.reason;
+      }
+      async putMedia(sessionId, fileName, buffer, contentType = contentTypeForFileName(fileName)) {
+        await this.media.put(sessionId, fileName, buffer, contentType);
+      }
+      async getMedia(sessionId, fileName) {
+        return this.media.get(sessionId, fileName);
+      }
+      async deleteMedia(sessionId, fileName) {
+        await this.media.delete(sessionId, fileName);
+      }
+    };
+    defaultServicePromise = null;
   }
 });
 
@@ -2866,36 +3398,51 @@ __export(app_exports, {
   app: () => app,
   default: () => app_default
 });
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import fs3 from "node:fs";
-import path3 from "node:path";
+import path4 from "node:path";
 import express from "express";
+function getSessionSecret() {
+  return CONFIGURED_SESSION_SECRET || EPHEMERAL_SESSION_SECRET;
+}
+function requireRealSessionSecret() {
+  if (CONFIGURED_SESSION_SECRET) return CONFIGURED_SESSION_SECRET;
+  if (SERVERLESS_RUNTIME) {
+    throw new DomainError(
+      "Real member sign-in is not configured on this deployment. Set SESSION_SECRET in the server environment. Demo mode remains available.",
+      503
+    );
+  }
+  return EPHEMERAL_SESSION_SECRET;
+}
 function hashPassword(password) {
-  const salt = crypto3.randomBytes(16).toString("hex");
-  const hash = crypto3.scryptSync(password, salt, 64).toString("hex");
+  const salt = crypto4.randomBytes(16).toString("hex");
+  const hash = crypto4.scryptSync(password, salt, 64).toString("hex");
   return `${salt}:${hash}`;
 }
 function verifyPassword(password, stored) {
   const [salt, expectedHex] = stored.split(":");
   if (!salt || !expectedHex) return false;
-  const derived = crypto3.scryptSync(password, salt, 64);
+  const derived = crypto4.scryptSync(password, salt, 64);
   const expected = Buffer.from(expectedHex, "hex");
   if (derived.length !== expected.length) return false;
-  return crypto3.timingSafeEqual(derived, expected);
+  return crypto4.timingSafeEqual(derived, expected);
 }
 function signSession(userId) {
+  const secret = requireRealSessionSecret();
   const payload = Buffer.from(JSON.stringify({ userId, iat: Date.now() })).toString("base64url");
-  const sig = crypto3.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url");
+  const sig = crypto4.createHmac("sha256", secret).update(payload).digest("base64url");
   return `${payload}.${sig}`;
 }
 function verifySession(token) {
   if (!token || !token.includes(".")) return null;
+  if (!CONFIGURED_SESSION_SECRET && SERVERLESS_RUNTIME) return null;
   const [payload, sig] = token.split(".");
   if (!payload || !sig) return null;
-  const expectedSig = crypto3.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url");
+  const expectedSig = crypto4.createHmac("sha256", getSessionSecret()).update(payload).digest("base64url");
   const a = Buffer.from(sig);
   const b = Buffer.from(expectedSig);
-  if (a.length !== b.length || !crypto3.timingSafeEqual(a, b)) return null;
+  if (a.length !== b.length || !crypto4.timingSafeEqual(a, b)) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
     return typeof data.userId === "string" ? data.userId : null;
@@ -2930,6 +3477,16 @@ function setSessionCookie(req, res, userId) {
   });
   return token;
 }
+function setDemoSessionCookie(req, res, token) {
+  const isHttps = req.secure || req.get("x-forwarded-proto") === "https";
+  res.cookie(SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: isHttps ? "none" : "lax",
+    secure: isHttps,
+    partitioned: isHttps,
+    path: "/"
+  });
+}
 function clearSessionCookie(req, res) {
   const isHttps = req.secure || req.get("x-forwarded-proto") === "https";
   res.clearCookie(SESSION_COOKIE, {
@@ -2940,23 +3497,74 @@ function clearSessionCookie(req, res) {
     path: "/"
   });
 }
-function extractSessionToken(req) {
+function extractTokenCandidates(req) {
+  const candidates = [];
+  const cookieToken = parseCookies(req)[SESSION_COOKIE];
+  if (cookieToken) candidates.push(cookieToken);
   const authHeader = req.get("Authorization");
   if (authHeader && authHeader.toLowerCase().startsWith("bearer ")) {
-    const token = authHeader.slice(7).trim();
-    if (token) return token;
+    const bearer = authHeader.slice(7).trim();
+    if (bearer && !candidates.includes(bearer)) candidates.push(bearer);
   }
-  const cookies = parseCookies(req);
-  return cookies[SESSION_COOKIE];
+  return candidates;
+}
+function getRequestAuth(req) {
+  return req.choiAuth ?? null;
 }
 function getAuthenticatedUser(req) {
-  const userId = verifySession(extractSessionToken(req));
-  if (!userId) return null;
-  const store = loadStore();
-  return store.users.find((u) => u.id === userId) ?? null;
+  return getRequestAuth(req)?.user ?? null;
+}
+function getRequestStore(req) {
+  const auth = getRequestAuth(req);
+  if (!auth) {
+    throw new DomainError("Please sign in or select a demo persona to continue.", 401);
+  }
+  return auth.store;
+}
+async function saveStoreForRequest(req, store) {
+  const auth = getRequestAuth(req);
+  if (!auth) {
+    saveStore(store);
+    return;
+  }
+  if (auth.kind === "member") {
+    saveStore(store);
+    return;
+  }
+  const service = await getDemoSessionService();
+  const next = await service.saveSession(auth.session, { state: store });
+  const activeUser = next.state.users.find(
+    (u) => u.id === next.activePersonaId && u.isDemo
+  );
+  if (!activeUser) {
+    throw new DemoSessionNotFoundError("Active demo persona is missing from this session.");
+  }
+  auth.session = next;
+  auth.store = next.state;
+  auth.user = activeUser;
+}
+async function deleteRawDemoSessionsIfPresent(req) {
+  const authed = req;
+  const tokens = /* @__PURE__ */ new Set();
+  if (authed.choiRawToken) tokens.add(authed.choiRawToken);
+  for (const token of authed.choiTokenCandidates ?? []) tokens.add(token);
+  const demoTokens = Array.from(tokens).filter((t) => isDemoSessionToken(t));
+  if (demoTokens.length === 0) return;
+  try {
+    const service = await getDemoSessionService();
+    await Promise.all(
+      demoTokens.map(
+        (token) => service.deleteSession(token).catch((err) => {
+          console.error("[demo session cleanup error]", err);
+        })
+      )
+    );
+  } catch (err) {
+    console.error("[demo session cleanup error]", err);
+  }
 }
 function hashOtp(email, code) {
-  return crypto3.createHmac("sha256", SESSION_SECRET).update(`email-otp:${email}:${code}`).digest("hex");
+  return crypto4.createHmac("sha256", getSessionSecret()).update(`email-otp:${email}:${code}`).digest("hex");
 }
 function isEmailOtpProviderConfigured() {
   return Boolean(process.env.RESEND_API_KEY?.trim() || process.env.BREVO_API_KEY?.trim());
@@ -3022,6 +3630,11 @@ async function sendEmailOtpMessage(toEmail, code) {
   };
 }
 function requireAuth(req, res) {
+  const authed = req;
+  if (authed.choiAuthError) {
+    handleError(res, authed.choiAuthError);
+    return null;
+  }
   const user = getAuthenticatedUser(req);
   if (!user) {
     res.status(401).json({ error: "Please sign in or select a demo persona to continue." });
@@ -3054,17 +3667,32 @@ function requireCsrfHeader(req, res, next) {
   }
   res.status(403).json({ error: "Invalid request origin." });
 }
+async function resolveRequestAuthForToken(token) {
+  if (isDemoSessionToken(token)) {
+    const service = await getDemoSessionService();
+    const session = await service.getSession(token);
+    if (!session) return null;
+    const user2 = session.state.users.find(
+      (u) => u.id === session.activePersonaId && u.isDemo
+    );
+    return user2 ? { kind: "demo", token, session, user: user2, store: session.state } : null;
+  }
+  const userId = verifySession(token);
+  if (!userId) return null;
+  const store = loadStore();
+  const user = store.users.find((u) => u.id === userId) ?? null;
+  return user ? { kind: "member", token, user, store } : null;
+}
 function resolveConfined(baseDir, fileName) {
-  if (!fileName || fileName.includes("\0") || fileName.includes("..") || path3.isAbsolute(fileName)) {
+  if (!fileName || fileName.includes("\0") || fileName.includes("..") || path4.isAbsolute(fileName)) {
     return null;
   }
-  const safeBase = path3.basename(fileName);
-  const resolved = path3.resolve(baseDir, safeBase);
-  if (!resolved.startsWith(baseDir + path3.sep)) return null;
+  const safeBase = path4.basename(fileName);
+  const resolved = path4.resolve(baseDir, safeBase);
+  if (!resolved.startsWith(baseDir + path4.sep)) return null;
   return resolved;
 }
-function sanitizeUserSelf(user) {
-  const store = loadStore();
+function sanitizeUserSelf(store, user) {
   const { passwordHash: _pw, privatePhotoPath, ...rest } = user;
   void _pw;
   return {
@@ -3073,6 +3701,54 @@ function sanitizeUserSelf(user) {
     privatePhotoUrl: privatePhotoPath ? "/api/me/photo" : void 0,
     profileCompletion: computeProfileCompletion(store, user.id)
   };
+}
+function mediaDirFor(kind) {
+  if (kind === "audio") return AUDIO_DIR;
+  if (kind === "photo") return PHOTOS_DIR;
+  return EVIDENCE_DIR;
+}
+async function putRequestMedia(req, kind, fileName, buffer, contentType = contentTypeForFileName(fileName)) {
+  const auth = getRequestAuth(req);
+  if (auth?.kind === "demo") {
+    const service = await getDemoSessionService();
+    await service.putMedia(auth.session.sessionId, fileName, buffer, contentType);
+    return;
+  }
+  const dest = resolveConfined(mediaDirFor(kind), fileName);
+  if (!dest) throw new DomainError("Invalid media destination.", 400);
+  fs3.writeFileSync(dest, buffer);
+}
+async function readRequestMedia(req, kind, fileName) {
+  const auth = getRequestAuth(req);
+  if (!auth) return null;
+  if (isSeedMediaFile(fileName)) {
+    const seed = getSeedMediaFile(fileName);
+    if (seed) return seed;
+  }
+  if (auth.kind === "demo") {
+    const service = await getDemoSessionService();
+    return service.getMedia(auth.session.sessionId, fileName);
+  }
+  const filePath = resolveConfined(mediaDirFor(kind), fileName);
+  if (!filePath || !fs3.existsSync(filePath)) return null;
+  return {
+    buffer: fs3.readFileSync(filePath),
+    contentType: contentTypeForFileName(fileName)
+  };
+}
+async function deleteRequestMedia(req, kind, fileName) {
+  if (isSeedMediaFile(fileName)) return;
+  const auth = getRequestAuth(req);
+  if (auth?.kind === "demo") {
+    const service = await getDemoSessionService();
+    await service.deleteMedia(auth.session.sessionId, fileName);
+    return;
+  }
+  const filePath = resolveConfined(mediaDirFor(kind), fileName);
+  if (filePath && fs3.existsSync(filePath)) fs3.unlinkSync(filePath);
+}
+function sendMediaAsset(res, asset) {
+  res.type(asset.contentType).send(asset.buffer);
 }
 function parseDataUrl(dataUrl, allowedMimes, maxBytes) {
   const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
@@ -3117,6 +3793,22 @@ function handleError(res, err) {
     res.status(err.statusCode).json({ error: err.message });
     return;
   }
+  if (err instanceof DemoSessionConfigurationError) {
+    res.status(503).json({ error: err.message });
+    return;
+  }
+  if (err instanceof DemoSessionNotFoundError) {
+    res.status(404).json({ error: err.message });
+    return;
+  }
+  if (err instanceof DemoSessionConflictError) {
+    res.status(409).json({ error: err.message });
+    return;
+  }
+  if (err instanceof DemoSessionExpiredError) {
+    res.status(401).json({ error: err.message });
+    return;
+  }
   console.error("[api error]", err);
   res.status(500).json({ error: "An unexpected server error occurred." });
 }
@@ -3129,7 +3821,7 @@ async function assertSarvamSafe(text, context) {
     );
   }
 }
-var SESSION_COOKIE, SESSION_SECRET, app, emailOtpChallenges, app_default;
+var SESSION_COOKIE, SERVERLESS_RUNTIME, CONFIGURED_SESSION_SECRET, EPHEMERAL_SESSION_SECRET, app, emailOtpChallenges, app_default;
 var init_app = __esm({
   "server/app.ts"() {
     init_types();
@@ -3139,8 +3831,18 @@ var init_app = __esm({
     init_firebaseAuth();
     init_sarvam();
     init_store();
+    init_demoSessions();
     SESSION_COOKIE = "choi_milo_session";
-    SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto3.randomBytes(32).toString("hex");
+    SERVERLESS_RUNTIME = Boolean(
+      process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
+    );
+    CONFIGURED_SESSION_SECRET = process.env.SESSION_SECRET?.trim() || "";
+    EPHEMERAL_SESSION_SECRET = crypto4.randomBytes(32).toString("hex");
+    if (!CONFIGURED_SESSION_SECRET && !SERVERLESS_RUNTIME) {
+      console.warn(
+        "[auth] SESSION_SECRET is not set. Real member sessions use an ephemeral secret for this server lifetime and reset on restart. Demo sessions are unaffected."
+      );
+    }
     app = express();
     app.set("trust proxy", 1);
     app.use(express.json({ limit: "10mb" }));
@@ -3150,6 +3852,34 @@ var init_app = __esm({
     });
     emailOtpChallenges = /* @__PURE__ */ new Map();
     app.use("/api", requireCsrfHeader);
+    app.use("/api", async (req, _res, next) => {
+      const authed = req;
+      const candidates = extractTokenCandidates(req);
+      authed.choiTokenCandidates = candidates;
+      authed.choiRawToken = candidates[0];
+      if (candidates.length === 0) {
+        next();
+        return;
+      }
+      let lastError;
+      for (const token of candidates) {
+        try {
+          const ctx = await resolveRequestAuthForToken(token);
+          if (!ctx) continue;
+          authed.choiAuth = ctx;
+          authed.choiRawToken = token;
+          authed.choiAuthError = void 0;
+          lastError = void 0;
+          break;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+      if (!authed.choiAuth && lastError !== void 0) {
+        authed.choiAuthError = lastError;
+      }
+      next();
+    });
     app.get("/api/health", (_req, res) => {
       res.json({
         ok: true,
@@ -3157,10 +3887,19 @@ var init_app = __esm({
         emailOtpConfigured: isEmailOtpProviderConfigured()
       });
     });
-    app.get("/api/bootstrap", (req, res) => {
+    app.get("/api/bootstrap", async (req, res) => {
       try {
-        const store = loadStore();
-        const current = getAuthenticatedUser(req);
+        const authed = req;
+        if (authed.choiAuthError) throw authed.choiAuthError;
+        const auth = getRequestAuth(req);
+        const hadDemoToken = (authed.choiTokenCandidates ?? []).some(
+          (token) => isDemoSessionToken(token)
+        );
+        if (!auth && hadDemoToken) {
+          clearSessionCookie(req, res);
+        }
+        const store = auth ? auth.store : createDemoSeedSnapshot();
+        const current = auth?.user ?? null;
         const demoPersonas = store.users.filter((u) => u.isDemo).map((u) => ({
           id: u.id,
           displayName: u.displayName,
@@ -3174,7 +3913,10 @@ var init_app = __esm({
         const myRecordings = current ? store.voiceRecordings.filter((r) => r.userId === current.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : [];
         const myAnswers = current ? store.profileAnswers.filter((a) => a.userId === current.id).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : [];
         res.json({
-          user: current ? sanitizeUserSelf(current) : null,
+          user: current ? sanitizeUserSelf(store, current) : null,
+          // Demo sessions expose their opaque per-browser-session token so reloads and tabs can
+          // keep using bearer auth even if partitioned cookies are unavailable.
+          sessionToken: auth?.kind === "demo" ? auth.token : void 0,
           demoPersonas,
           profileQuestions: store.profileQuestions,
           myRecordings,
@@ -3186,16 +3928,37 @@ var init_app = __esm({
         handleError(res, err);
       }
     });
-    app.post("/api/auth/demo", (req, res) => {
+    app.post("/api/auth/demo", async (req, res) => {
       try {
-        const { userId } = req.body;
-        const store = loadStore();
-        const target = store.users.find((u) => u.id === userId && u.isDemo);
-        if (!target) {
-          throw new DomainError("Demo persona not found.", 404);
+        const authed = req;
+        if (authed.choiAuthError) throw authed.choiAuthError;
+        const requestedUserId = typeof req.body?.userId === "string" ? req.body.userId.trim() : "";
+        const service = await getDemoSessionService();
+        const existingAuth = getRequestAuth(req);
+        if (existingAuth?.kind === "demo") {
+          const session = existingAuth.session;
+          const target2 = session.state.users.find((u) => u.id === requestedUserId && u.isDemo);
+          if (!target2) throw new DomainError("Demo persona not found.", 404);
+          const next = session.activePersonaId === target2.id ? session : await service.saveSession(session, { activePersonaId: target2.id });
+          setDemoSessionCookie(req, res, existingAuth.token);
+          res.json({
+            user: sanitizeUserSelf(next.state, target2),
+            isDemoMode: true,
+            sessionToken: existingAuth.token
+          });
+          return;
         }
-        const sessionToken = setSessionCookie(req, res, target.id);
-        res.json({ user: sanitizeUserSelf(target), isDemoMode: true, sessionToken });
+        const created = await service.createSession(requestedUserId);
+        const target = created.state.users.find(
+          (u) => u.id === created.activePersonaId && u.isDemo
+        );
+        if (!target) throw new DomainError("Demo persona not found.", 404);
+        setDemoSessionCookie(req, res, created.sessionId);
+        res.json({
+          user: sanitizeUserSelf(created.state, target),
+          isDemoMode: true,
+          sessionToken: created.sessionId
+        });
       } catch (err) {
         handleError(res, err);
       }
@@ -3218,7 +3981,7 @@ var init_app = __esm({
         if (existing && now - existing.lastSentAt < 3e4) {
           throw new DomainError("Please wait 30 seconds before requesting another OTP code.", 429);
         }
-        const code = String(crypto3.randomInt(1e5, 1e6));
+        const code = String(crypto4.randomInt(1e5, 1e6));
         const delivery = await sendEmailOtpMessage(rawEmail, code);
         if (!delivery.ok) {
           res.status(502).json({ configured: true, error: delivery.error || "Could not send OTP email." });
@@ -3235,7 +3998,7 @@ var init_app = __esm({
         handleError(res, err);
       }
     });
-    app.post("/api/auth/email-otp/verify", (req, res) => {
+    app.post("/api/auth/email-otp/verify", async (req, res) => {
       try {
         const body = req.body;
         const rawEmail = (body.email ?? "").trim().toLowerCase();
@@ -3258,7 +4021,7 @@ var init_app = __esm({
         challenge.attempts += 1;
         const expectedBuf = Buffer.from(challenge.otpHash, "hex");
         const actualBuf = Buffer.from(hashOtp(rawEmail, cleanCode), "hex");
-        if (expectedBuf.length !== actualBuf.length || !crypto3.timingSafeEqual(expectedBuf, actualBuf)) {
+        if (expectedBuf.length !== actualBuf.length || !crypto4.timingSafeEqual(expectedBuf, actualBuf)) {
           throw new DomainError("That 6-digit OTP code is incorrect. Please check and try again.", 400);
         }
         emailOtpChallenges.delete(rawEmail);
@@ -3269,8 +4032,9 @@ var init_app = __esm({
           user.authProviders = Array.from(/* @__PURE__ */ new Set([...user.authProviders ?? [], "email-otp"])).slice(0, 6);
           user.updatedAt = nowIso();
           saveStore(store);
+          await deleteRawDemoSessionsIfPresent(req);
           const sessionToken2 = setSessionCookie(req, res, user.id);
-          res.json({ user: sanitizeUserSelf(user), isNewUser: false, sessionToken: sessionToken2 });
+          res.json({ user: sanitizeUserSelf(store, user), isNewUser: false, sessionToken: sessionToken2 });
           return;
         }
         if (body.mode === "login") {
@@ -3287,7 +4051,7 @@ var init_app = __esm({
           throw new DomainError("You must confirm you are 18 or older to join Choi Milo.", 400);
         }
         user = {
-          id: `u-${crypto3.randomUUID().slice(0, 12)}`,
+          id: `u-${crypto4.randomUUID().slice(0, 12)}`,
           email: rawEmail,
           emailVerified: true,
           authProviders: ["email-otp"],
@@ -3323,13 +4087,14 @@ var init_app = __esm({
         };
         store.users.push(user);
         saveStore(store);
+        await deleteRawDemoSessionsIfPresent(req);
         const sessionToken = setSessionCookie(req, res, user.id);
-        res.status(201).json({ user: sanitizeUserSelf(user), isNewUser: true, sessionToken });
+        res.status(201).json({ user: sanitizeUserSelf(store, user), isNewUser: true, sessionToken });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.post("/api/auth/signup", (req, res) => {
+    app.post("/api/auth/signup", async (req, res) => {
       try {
         const body = req.body;
         const email = (body.email ?? "").trim().toLowerCase();
@@ -3348,7 +4113,7 @@ var init_app = __esm({
           throw new DomainError("An account with that email already exists.", 409);
         }
         const user = {
-          id: `u-${crypto3.randomUUID().slice(0, 12)}`,
+          id: `u-${crypto4.randomUUID().slice(0, 12)}`,
           email,
           passwordHash: hashPassword(password),
           isDemo: false,
@@ -3383,13 +4148,14 @@ var init_app = __esm({
         };
         store.users.push(user);
         saveStore(store);
+        await deleteRawDemoSessionsIfPresent(req);
         const sessionToken = setSessionCookie(req, res, user.id);
-        res.status(201).json({ user: sanitizeUserSelf(user), sessionToken });
+        res.status(201).json({ user: sanitizeUserSelf(store, user), sessionToken });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.post("/api/auth/login", (req, res) => {
+    app.post("/api/auth/login", async (req, res) => {
       try {
         const { email, password } = req.body;
         const cleanEmail = (email ?? "").trim().toLowerCase();
@@ -3398,8 +4164,9 @@ var init_app = __esm({
         if (!user || !user.passwordHash || !verifyPassword(password ?? "", user.passwordHash)) {
           throw new DomainError("Invalid email or password.", 401);
         }
+        await deleteRawDemoSessionsIfPresent(req);
         const sessionToken = setSessionCookie(req, res, user.id);
-        res.json({ user: sanitizeUserSelf(user), sessionToken });
+        res.json({ user: sanitizeUserSelf(store, user), sessionToken });
       } catch (err) {
         handleError(res, err);
       }
@@ -3439,8 +4206,9 @@ var init_app = __esm({
           user.authProviders = Array.from(providers).slice(0, 6);
           user.updatedAt = nowIso();
           saveStore(store);
+          await deleteRawDemoSessionsIfPresent(req);
           const sessionToken2 = setSessionCookie(req, res, user.id);
-          res.json({ user: sanitizeUserSelf(user), isNewUser: false, sessionToken: sessionToken2 });
+          res.json({ user: sanitizeUserSelf(store, user), isNewUser: false, sessionToken: sessionToken2 });
           return;
         }
         const isVerifiedForSignup = decoded.emailVerified === true || decoded.signInProvider === "google.com";
@@ -3462,7 +4230,7 @@ var init_app = __esm({
         const derivedName = (body.displayName ?? decoded.name ?? (cleanEmail ? cleanEmail.split("@")[0] : "")).trim() || (cleanPhone ? `Member ${cleanPhone.slice(-4)}` : "New Member");
         const fallbackEmail = cleanEmail || `${decoded.uid.slice(0, 12).toLowerCase()}@phone.choimilo.local`;
         user = {
-          id: `u-${crypto3.randomUUID().slice(0, 12)}`,
+          id: `u-${crypto4.randomUUID().slice(0, 12)}`,
           email: fallbackEmail,
           firebaseUid: decoded.uid,
           phoneNumber: cleanPhone || void 0,
@@ -3501,8 +4269,9 @@ var init_app = __esm({
         };
         store.users.push(user);
         saveStore(store);
+        await deleteRawDemoSessionsIfPresent(req);
         const sessionToken = setSessionCookie(req, res, user.id);
-        res.status(201).json({ user: sanitizeUserSelf(user), isNewUser: true, sessionToken });
+        res.status(201).json({ user: sanitizeUserSelf(store, user), isNewUser: true, sessionToken });
       } catch (err) {
         handleError(res, err);
       }
@@ -3511,6 +4280,9 @@ var init_app = __esm({
       try {
         const user = requireAuth(req, res);
         if (!user) return;
+        if (user.isDemo) {
+          throw new DomainError("Firebase verification is only available for member accounts.", 403);
+        }
         const { idToken } = req.body;
         if (!idToken || typeof idToken !== "string") {
           throw new DomainError("Firebase ID token is required.", 400);
@@ -3541,20 +4313,26 @@ var init_app = __esm({
         }
         target.updatedAt = nowIso();
         saveStore(store);
-        res.json({ user: sanitizeUserSelf(target) });
+        res.json({ user: sanitizeUserSelf(store, target) });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.post("/api/auth/logout", (req, res) => {
-      clearSessionCookie(req, res);
-      res.json({ ok: true });
+    app.post("/api/auth/logout", async (req, res) => {
+      try {
+        await deleteRawDemoSessionsIfPresent(req);
+        clearSessionCookie(req, res);
+        res.json({ ok: true });
+      } catch (err) {
+        clearSessionCookie(req, res);
+        handleError(res, err);
+      }
     });
     app.patch("/api/me", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
-        const store = loadStore();
+        const store = getRequestStore(req);
         const target = store.users.find((u) => u.id === user.id);
         if (!target) throw new DomainError("User not found.", 404);
         const body = req.body;
@@ -3600,13 +4378,13 @@ var init_app = __esm({
         }
         target.onboardingCompleted = true;
         target.updatedAt = nowIso();
-        saveStore(store);
-        res.json({ user: sanitizeUserSelf(target) });
+        await saveStoreForRequest(req, store);
+        res.json({ user: sanitizeUserSelf(store, target) });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.post("/api/me/photo", (req, res) => {
+    app.post("/api/me/photo", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
@@ -3617,48 +4395,80 @@ var init_app = __esm({
           ["image/jpeg", "image/png", "image/webp"],
           3 * 1024 * 1024
         );
-        const fileName = `photo-${user.id}-${crypto3.randomUUID().slice(0, 8)}${extFromMime(mime)}`;
-        const dest = resolveConfined(PHOTOS_DIR, fileName);
-        if (!dest) throw new DomainError("Invalid photo path.", 400);
-        fs3.writeFileSync(dest, buffer);
-        const store = loadStore();
+        const fileName = `photo-${user.id}-${crypto4.randomUUID().slice(0, 8)}${extFromMime(mime)}`;
+        await putRequestMedia(req, "photo", fileName, buffer, mime);
+        const store = getRequestStore(req);
         const target = store.users.find((u) => u.id === user.id);
         if (!target) throw new DomainError("User not found.", 404);
+        const previousPath = target.privatePhotoPath;
         target.privatePhotoPath = fileName;
         target.privatePhotoLabel = (label ?? "Private profile photograph").slice(0, 120);
         target.updatedAt = nowIso();
-        saveStore(store);
-        res.json({ user: sanitizeUserSelf(target) });
+        try {
+          await saveStoreForRequest(req, store);
+        } catch (err) {
+          await deleteRequestMedia(req, "photo", fileName).catch(() => void 0);
+          throw err;
+        }
+        if (previousPath && previousPath !== fileName) {
+          await deleteRequestMedia(req, "photo", previousPath).catch(() => void 0);
+        }
+        res.json({ user: sanitizeUserSelf(store, target) });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.get("/api/me/photo", (req, res) => {
-      const user = requireAuth(req, res);
-      if (!user || !user.privatePhotoPath) {
-        res.status(404).json({ error: "No private photo uploaded." });
-        return;
+    app.get("/api/me/photo", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        if (!user.privatePhotoPath) {
+          res.status(404).json({ error: "No private photo uploaded." });
+          return;
+        }
+        const asset = await readRequestMedia(req, "photo", user.privatePhotoPath);
+        if (!asset) {
+          res.status(404).json({ error: "Photo file not found." });
+          return;
+        }
+        sendMediaAsset(res, asset);
+      } catch (err) {
+        handleError(res, err);
       }
-      const filePath = resolveConfined(PHOTOS_DIR, user.privatePhotoPath);
-      if (!filePath || !fs3.existsSync(filePath)) {
-        res.status(404).json({ error: "Photo file not found." });
-        return;
-      }
-      if (filePath.endsWith(".svg")) res.type("image/svg+xml");
-      res.sendFile(filePath);
     });
-    app.get("/api/audio/:fileName", (req, res) => {
-      const safePath = resolveConfined(AUDIO_DIR, req.params.fileName);
-      if (!safePath || !fs3.existsSync(safePath)) {
-        res.status(404).json({ error: "Audio recording not found." });
-        return;
+    app.get("/api/audio/:fileName", async (req, res) => {
+      try {
+        const fileName = req.params.fileName;
+        const seedAsset = isSeedMediaFile(fileName) ? getSeedMediaFile(fileName) : null;
+        if (seedAsset) {
+          sendMediaAsset(res, seedAsset);
+          return;
+        }
+        const auth = getRequestAuth(req);
+        if (auth?.kind === "demo") {
+          const service = await getDemoSessionService();
+          const asset = await service.getMedia(auth.session.sessionId, fileName);
+          if (!asset) {
+            res.status(404).json({ error: "Audio recording not found." });
+            return;
+          }
+          sendMediaAsset(res, asset);
+          return;
+        }
+        const safePath = resolveConfined(AUDIO_DIR, fileName);
+        if (!safePath || !fs3.existsSync(safePath)) {
+          res.status(404).json({ error: "Audio recording not found." });
+          return;
+        }
+        res.sendFile(safePath);
+      } catch (err) {
+        handleError(res, err);
       }
-      res.sendFile(safePath);
     });
     app.get("/api/voice/recordings", (req, res) => {
       const user = requireAuth(req, res);
       if (!user) return;
-      const store = loadStore();
+      const store = getRequestStore(req);
       const recordings = store.voiceRecordings.filter((r) => r.userId === user.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       res.json({ recordings, sarvamConfigured: isSarvamConfigured() });
     });
@@ -3680,10 +4490,8 @@ var init_app = __esm({
           ["audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/mpeg"],
           6 * 1024 * 1024
         );
-        const fileName = `voice-${user.id}-${crypto3.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
-        const dest = resolveConfined(AUDIO_DIR, fileName);
-        if (!dest) throw new DomainError("Invalid audio destination.", 400);
-        fs3.writeFileSync(dest, buffer);
+        const fileName = `voice-${user.id}-${crypto4.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
+        await putRequestMedia(req, "audio", fileName, buffer, mime);
         const wavMeasured = mime.includes("wav") ? measureWavBuffer(buffer) : null;
         const measured = wavMeasured ? { ...wavMeasured, source: "measured-pcm" } : body.measured ? {
           durationSec: Math.max(1, Math.min(120, Number(body.measured.durationSec || 1))),
@@ -3701,7 +4509,7 @@ var init_app = __esm({
           promptTitle: (body.promptText ?? "Voice recording").trim().slice(0, 200)
         });
         if (!sarvamResult.configured || sarvamResult.error) {
-          if (fs3.existsSync(dest)) fs3.unlinkSync(dest);
+          await deleteRequestMedia(req, "audio", fileName).catch(() => void 0);
           res.status(sarvamResult.statusCode ?? 503).json({
             configured: sarvamResult.configured,
             error: sarvamResult.error || "Mandatory Sarvam AI voice analysis failed."
@@ -3712,9 +4520,9 @@ var init_app = __esm({
         if (accompanyingText) {
           await assertSarvamSafe(accompanyingText, "voice card caption");
         }
-        const store = loadStore();
+        const store = getRequestStore(req);
         const rec = {
-          id: `rec-${crypto3.randomUUID().slice(0, 10)}`,
+          id: `rec-${crypto4.randomUUID().slice(0, 10)}`,
           userId: user.id,
           kind: body.kind ?? "intro",
           promptId: body.promptId,
@@ -3738,7 +4546,7 @@ var init_app = __esm({
           createdAt: nowIso()
         };
         store.voiceRecordings.push(rec);
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.status(201).json({ recording: rec, sourceModel: sarvamResult.sourceModel });
       } catch (err) {
         handleError(res, err);
@@ -3754,16 +4562,16 @@ var init_app = __esm({
             403
           );
         }
-        const store = loadStore();
+        const store = getRequestStore(req);
         const rec = store.voiceRecordings.find((r) => r.id === req.params.id && r.userId === user.id);
         if (!rec) throw new DomainError("Recording not found.", 404);
-        const fileName = path3.basename(rec.audioUrl);
-        const filePath = resolveConfined(AUDIO_DIR, fileName);
-        if (!filePath || !fs3.existsSync(filePath)) {
+        const fileName = path4.basename(rec.audioUrl);
+        const asset = await readRequestMedia(req, "audio", fileName);
+        if (!asset) {
           throw new DomainError("Audio file could not be read on server.", 404);
         }
-        const audioBuffer = fs3.readFileSync(filePath);
-        const ext = path3.extname(fileName).toLowerCase();
+        const audioBuffer = asset.buffer;
+        const ext = path4.extname(fileName).toLowerCase();
         const mimeType = ext === ".webm" ? "audio/webm" : ext === ".ogg" ? "audio/ogg" : ext === ".mp3" ? "audio/mpeg" : "audio/wav";
         const transcriptHint = typeof req.body?.transcriptHint === "string" ? req.body.transcriptHint.trim().slice(0, 2e3) : void 0;
         const result = await analyzeWithSarvam({
@@ -3793,17 +4601,17 @@ var init_app = __esm({
         rec.sourceModel = result.sourceModel;
         rec.analysisSource = "sarvam";
         rec.tags = result.tags ?? [];
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.json({ configured: true, sourceModel: result.sourceModel, recording: rec });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.patch("/api/voice/recordings/:id", (req, res) => {
+    app.patch("/api/voice/recordings/:id", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
-        const store = loadStore();
+        const store = getRequestStore(req);
         const rec = store.voiceRecordings.find((r) => r.id === req.params.id && r.userId === user.id);
         if (!rec) throw new DomainError("Recording not found.", 404);
         const body = req.body;
@@ -3815,7 +4623,7 @@ var init_app = __esm({
         }
         if (Array.isArray(body.tags)) {
           rec.tags = body.tags.filter((t) => t && typeof t.label === "string" && t.label.trim().length > 0).slice(0, 12).map((t) => ({
-            id: t.id || `tag-${crypto3.randomUUID().slice(0, 8)}`,
+            id: t.id || `tag-${crypto4.randomUUID().slice(0, 8)}`,
             label: t.label.trim().slice(0, 48),
             origin: t.origin === "model-descriptive" ? "model-descriptive" : "user-edited",
             enabled: Boolean(t.enabled),
@@ -3824,34 +4632,33 @@ var init_app = __esm({
             confidenceNote: t.confidenceNote
           }));
         }
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.json({ recording: rec });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.delete("/api/voice/recordings/:id", (req, res) => {
+    app.delete("/api/voice/recordings/:id", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
-        const store = loadStore();
+        const store = getRequestStore(req);
         const idx = store.voiceRecordings.findIndex((r) => r.id === req.params.id && r.userId === user.id);
         if (idx < 0) throw new DomainError("Recording not found.", 404);
         const [removed] = store.voiceRecordings.splice(idx, 1);
         for (const ans of store.profileAnswers) {
           if (ans.voiceRecordingId === removed.id) ans.voiceRecordingId = void 0;
         }
+        await saveStoreForRequest(req, store);
         if (!removed.isDemoSample) {
-          const filePath = resolveConfined(AUDIO_DIR, path3.basename(removed.audioUrl));
-          if (filePath && fs3.existsSync(filePath)) fs3.unlinkSync(filePath);
+          await deleteRequestMedia(req, "audio", path4.basename(removed.audioUrl)).catch(() => void 0);
         }
-        saveStore(store);
         res.json({ ok: true });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.post("/api/questions", (req, res) => {
+    app.post("/api/questions", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
@@ -3859,15 +4666,15 @@ var init_app = __esm({
         if (text.length < 6 || text.length > 200) {
           throw new DomainError("Question must be between 6 and 200 characters.", 400);
         }
-        const store = loadStore();
+        const store = getRequestStore(req);
         const q = {
-          id: `q-${crypto3.randomUUID().slice(0, 8)}`,
+          id: `q-${crypto4.randomUUID().slice(0, 8)}`,
           text,
           isCustom: true,
           createdByUserId: user.id
         };
         store.profileQuestions.push(q);
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.status(201).json({ question: q });
       } catch (err) {
         handleError(res, err);
@@ -3887,7 +4694,7 @@ var init_app = __esm({
         if (writtenAnswer) {
           await assertSarvamSafe(writtenAnswer, "profile prompt answer");
         }
-        const store = loadStore();
+        const store = getRequestStore(req);
         if (body.voiceRecordingId) {
           const rec = store.voiceRecordings.find(
             (r) => r.id === body.voiceRecordingId && r.userId === user.id
@@ -3902,14 +4709,14 @@ var init_app = __esm({
           existing.voiceRecordingId = body.voiceRecordingId;
           existing.visibleInDiscovery = body.visibleInDiscovery ?? existing.visibleInDiscovery;
           existing.updatedAt = nowIso();
-          saveStore(store);
+          await saveStoreForRequest(req, store);
           res.json({ answer: existing });
           return;
         }
         const answer = {
-          id: `ans-${crypto3.randomUUID().slice(0, 10)}`,
+          id: `ans-${crypto4.randomUUID().slice(0, 10)}`,
           userId: user.id,
-          questionId: body.questionId ?? `q-${crypto3.randomUUID().slice(0, 6)}`,
+          questionId: body.questionId ?? `q-${crypto4.randomUUID().slice(0, 6)}`,
           questionText,
           writtenAnswer,
           voiceRecordingId: body.voiceRecordingId,
@@ -3917,32 +4724,32 @@ var init_app = __esm({
           updatedAt: nowIso()
         };
         store.profileAnswers.push(answer);
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.status(201).json({ answer });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.delete("/api/me/answers/:id", (req, res) => {
+    app.delete("/api/me/answers/:id", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
-        const store = loadStore();
+        const store = getRequestStore(req);
         const idx = store.profileAnswers.findIndex((a) => a.id === req.params.id && a.userId === user.id);
         if (idx < 0) throw new DomainError("Answer not found.", 404);
         store.profileAnswers.splice(idx, 1);
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.json({ ok: true });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.get("/api/discovery", (req, res) => {
+    app.get("/api/discovery", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
         const source = req.query.source === "gallery" ? "gallery" : "letters";
-        const store = loadStore();
+        const store = getRequestStore(req);
         const items = getDiscoveryFeed(store, user.id, source);
         if (store.events.length < 2e3) {
           for (const item of items.slice(0, 5)) {
@@ -3953,7 +4760,11 @@ var init_app = __esm({
               type: "impression"
             });
           }
-          saveStore(store);
+          try {
+            await saveStoreForRequest(req, store);
+          } catch (err) {
+            if (!(err instanceof DemoSessionConflictError)) throw err;
+          }
         }
         res.json({ items, source });
       } catch (err) {
@@ -3964,7 +4775,7 @@ var init_app = __esm({
       try {
         const user = requireAuth(req, res);
         if (!user) return;
-        const store = loadStore();
+        const store = getRequestStore(req);
         const savedIds = new Set(
           store.swipes.filter((s) => s.fromUserId === user.id && s.action === "save").map((s) => s.toUserId)
         );
@@ -3974,7 +4785,7 @@ var init_app = __esm({
         handleError(res, err);
       }
     });
-    app.post("/api/discovery/action", (req, res) => {
+    app.post("/api/discovery/action", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
@@ -3983,9 +4794,9 @@ var init_app = __esm({
           throw new DomainError("Invalid discovery action.", 400);
         }
         const cleanSource = source === "gallery" ? "gallery" : "letters";
-        const store = loadStore();
+        const store = getRequestStore(req);
         const result = recordDiscoveryAction(store, user.id, targetUserId, action, cleanSource);
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         const matchSummary = result.match ? buildMatchSummary(store, result.match, user.id) : void 0;
         res.json({
           matchCreated: result.matchCreated,
@@ -3996,21 +4807,21 @@ var init_app = __esm({
         handleError(res, err);
       }
     });
-    app.post("/api/discovery/reset-passes", (req, res) => {
+    app.post("/api/discovery/reset-passes", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
-        const store = loadStore();
+        const store = getRequestStore(req);
         store.swipes = store.swipes.filter(
           (s) => !(s.fromUserId === user.id && s.action === "pass")
         );
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.json({ ok: true });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.post("/api/events", (req, res) => {
+    app.post("/api/events", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
@@ -4018,10 +4829,14 @@ var init_app = __esm({
         if (type !== "audio_play" && type !== "completed_listen") {
           throw new DomainError("Unsupported event type.", 400);
         }
-        const store = loadStore();
+        const store = getRequestStore(req);
         if (store.events.length < 3e3) {
           recordEvent(store, { userId: user.id, targetUserId, source, type });
-          saveStore(store);
+          try {
+            await saveStoreForRequest(req, store);
+          } catch (err) {
+            if (!(err instanceof DemoSessionConflictError)) throw err;
+          }
         }
         res.json({ ok: true });
       } catch (err) {
@@ -4032,7 +4847,7 @@ var init_app = __esm({
       try {
         const user = requireAuth(req, res);
         if (!user) return;
-        const store = loadStore();
+        const store = getRequestStore(req);
         const summaries = store.matches.filter((m) => m.userAId === user.id || m.userBId === user.id).map((m) => buildMatchSummary(store, m, user.id)).sort((a, b) => {
           const aTime = a.lastMessage?.createdAt || a.match.createdAt;
           const bTime = b.lastMessage?.createdAt || b.match.createdAt;
@@ -4047,7 +4862,7 @@ var init_app = __esm({
       try {
         const user = requireAuth(req, res);
         if (!user) return;
-        const store = loadStore();
+        const store = getRequestStore(req);
         const match = store.matches.find((m) => m.id === req.params.matchId);
         if (!match) throw new DomainError("Match not found.", 404);
         if (match.userAId !== user.id && match.userBId !== user.id) {
@@ -4066,9 +4881,9 @@ var init_app = __esm({
         if (!user) return;
         const text = String(req.body?.text ?? "");
         await assertSarvamSafe(text, "match question");
-        const store = loadStore();
+        const store = getRequestStore(req);
         const match = submitExchangeQuestion(store, req.params.matchId, user.id, text);
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.json({ match: buildMatchSummary(store, match, user.id) });
       } catch (err) {
         handleError(res, err);
@@ -4082,12 +4897,12 @@ var init_app = __esm({
         if (text?.trim()) {
           await assertSarvamSafe(text, "match answer");
         }
-        const store = loadStore();
+        const store = getRequestStore(req);
         const match = submitExchangeAnswer(store, req.params.matchId, user.id, {
           text,
           voiceRecordingId: typeof req.body?.voiceRecordingId === "string" ? req.body.voiceRecordingId : void 0
         });
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.json({ match: buildMatchSummary(store, match, user.id) });
       } catch (err) {
         handleError(res, err);
@@ -4102,14 +4917,14 @@ var init_app = __esm({
         if (kind === "text" && text.trim()) {
           await assertSarvamSafe(text, "chat message");
         }
-        const store = loadStore();
+        const store = getRequestStore(req);
         assertMessagingAllowed(store, req.params.matchId, user.id);
         const message = sendMessage(store, req.params.matchId, user.id, {
           kind,
           text,
           voiceRecordingId: typeof req.body?.voiceRecordingId === "string" ? req.body.voiceRecordingId : void 0
         });
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.status(201).json({ message });
       } catch (err) {
         handleError(res, err);
@@ -4176,7 +4991,7 @@ var init_app = __esm({
         const user = requireAuth(req, res);
         if (!user) return;
         const targetUserId = typeof req.body?.targetUserId === "string" ? req.body.targetUserId : "";
-        const store = loadStore();
+        const store = getRequestStore(req);
         const partner = targetUserId ? store.users.find((u) => u.id === targetUserId) : void 0;
         const myTranscripts = store.voiceRecordings.filter((r) => r.userId === user.id && r.transcript).map((r) => r.transcript);
         const partnerTranscripts = partner ? store.voiceRecordings.filter((r) => r.userId === partner.id && r.transcript).map((r) => r.transcript) : Array.isArray(req.body?.partnerTranscripts) ? req.body.partnerTranscripts.filter((s) => typeof s === "string") : [];
@@ -4257,10 +5072,8 @@ var init_app = __esm({
           ["audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/mpeg"],
           6 * 1024 * 1024
         );
-        const fileName = `letter-${user.id}-${crypto3.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
-        const dest = resolveConfined(AUDIO_DIR, fileName);
-        if (!dest) throw new DomainError("Invalid audio destination.", 400);
-        fs3.writeFileSync(dest, buffer);
+        const fileName = `letter-${user.id}-${crypto4.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
+        await putRequestMedia(req, "audio", fileName, buffer, mime);
         const wavMeasured = mime.includes("wav") ? measureWavBuffer(buffer) : null;
         const measured = wavMeasured ? { ...wavMeasured, source: "measured-pcm" } : body.measured ? {
           durationSec: Math.max(1, Math.min(180, Number(body.measured.durationSec || 1))),
@@ -4278,7 +5091,7 @@ var init_app = __esm({
           promptTitle: body.chemistryPrompt || "Voice letter"
         });
         if (!sarvamResult.configured || sarvamResult.error) {
-          if (fs3.existsSync(dest)) fs3.unlinkSync(dest);
+          await deleteRequestMedia(req, "audio", fileName).catch(() => void 0);
           res.status(sarvamResult.statusCode ?? 503).json({
             configured: sarvamResult.configured,
             error: sarvamResult.error || "Sarvam AI voice letter analysis failed."
@@ -4289,7 +5102,7 @@ var init_app = __esm({
         const detectedLanguage = sarvamResult.detectedLanguage || user.languages[0] || "English";
         let translatedText;
         let translatedLanguage;
-        const store = loadStore();
+        const store = getRequestStore(req);
         let partnerLang = body.targetLanguage;
         if (body.matchId) {
           const m = store.matches.find((x) => x.id === body.matchId);
@@ -4309,7 +5122,7 @@ var init_app = __esm({
           }
         }
         const rec = {
-          id: `rec-${crypto3.randomUUID().slice(0, 10)}`,
+          id: `rec-${crypto4.randomUUID().slice(0, 10)}`,
           userId: user.id,
           kind: "prompt",
           promptText: body.chemistryPrompt || "Voice letter",
@@ -4350,7 +5163,7 @@ var init_app = __esm({
           }
           savedMessage = msg;
         }
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.status(201).json({
           recording: rec,
           message: savedMessage,
@@ -4400,43 +5213,46 @@ var init_app = __esm({
         handleError(res, err);
       }
     });
-    app.post("/api/matches/:matchId/meet-interest", (req, res) => {
+    app.post("/api/matches/:matchId/meet-interest", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
         const consent = Boolean(req.body?.consent);
-        const store = loadStore();
+        const store = getRequestStore(req);
         const match = updateMeetingInterest(store, req.params.matchId, user.id, consent);
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.json({ match: buildMatchSummary(store, match, user.id) });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.get("/api/matches/:matchId/photos/:targetUserId", (req, res) => {
-      const user = requireAuth(req, res);
-      if (!user) return;
-      const store = loadStore();
-      if (!canAccessPrivatePhoto(store, req.params.matchId, user.id, req.params.targetUserId)) {
-        res.status(403).json({
-          error: "Photos remain sealed until both people independently choose to reveal them."
-        });
-        return;
+    app.get("/api/matches/:matchId/photos/:targetUserId", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        const store = getRequestStore(req);
+        if (!canAccessPrivatePhoto(store, req.params.matchId, user.id, req.params.targetUserId)) {
+          res.status(403).json({
+            error: "Photos remain sealed until both people independently choose to reveal them."
+          });
+          return;
+        }
+        const target = store.users.find((u) => u.id === req.params.targetUserId);
+        if (!target?.privatePhotoPath) {
+          res.status(404).json({ error: "Private photograph not found." });
+          return;
+        }
+        const asset = await readRequestMedia(req, "photo", target.privatePhotoPath);
+        if (!asset) {
+          res.status(404).json({ error: "Private photograph file missing." });
+          return;
+        }
+        sendMediaAsset(res, asset);
+      } catch (err) {
+        handleError(res, err);
       }
-      const target = store.users.find((u) => u.id === req.params.targetUserId);
-      if (!target?.privatePhotoPath) {
-        res.status(404).json({ error: "Private photograph not found." });
-        return;
-      }
-      const filePath = resolveConfined(PHOTOS_DIR, target.privatePhotoPath);
-      if (!filePath || !fs3.existsSync(filePath)) {
-        res.status(404).json({ error: "Private photograph file missing." });
-        return;
-      }
-      if (filePath.endsWith(".svg")) res.type("image/svg+xml");
-      res.sendFile(filePath);
     });
-    app.post("/api/matches/:matchId/chronicle", (req, res) => {
+    app.post("/api/matches/:matchId/chronicle", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
@@ -4444,7 +5260,7 @@ var init_app = __esm({
         if (!["continue", "date", "ended"].includes(stage)) {
           throw new DomainError("Invalid chronicle stage.", 400);
         }
-        const store = loadStore();
+        const store = getRequestStore(req);
         const match = advanceChronicleStage(
           store,
           req.params.matchId,
@@ -4452,25 +5268,25 @@ var init_app = __esm({
           stage,
           typeof req.body?.note === "string" ? req.body.note : void 0
         );
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.json({ match: buildMatchSummary(store, match, user.id) });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.post("/api/users/:targetUserId/block", (req, res) => {
+    app.post("/api/users/:targetUserId/block", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
-        const store = loadStore();
+        const store = getRequestStore(req);
         blockUser(store, user.id, req.params.targetUserId);
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.json({ ok: true });
       } catch (err) {
         handleError(res, err);
       }
     });
-    app.post("/api/reports", (req, res) => {
+    app.post("/api/reports", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
@@ -4494,13 +5310,11 @@ var init_app = __esm({
             ["image/png", "image/jpeg", "image/webp"],
             3 * 1024 * 1024
           );
-          const fileName = `ev-${crypto3.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
-          const dest = resolveConfined(EVIDENCE_DIR, fileName);
-          if (!dest) throw new DomainError("Invalid attachment destination.", 400);
-          fs3.writeFileSync(dest, buffer);
+          const fileName = `ev-${crypto4.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
+          await putRequestMedia(req, "evidence", fileName, buffer, mime);
           evidenceAttachmentPath = fileName;
         }
-        const store = loadStore();
+        const store = getRequestStore(req);
         const report = submitReport(store, {
           reporterId: user.id,
           reportedUserId: body.reportedUserId,
@@ -4511,7 +5325,7 @@ var init_app = __esm({
           evidenceNote: body.evidenceNote,
           evidenceAttachmentPath
         });
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         const { evidenceAttachmentPath: _ev, ...safeReport } = report;
         void _ev;
         res.status(201).json({ report: safeReport });
@@ -4522,7 +5336,7 @@ var init_app = __esm({
     app.get("/api/reports/mine", (req, res) => {
       const user = requireAuth(req, res);
       if (!user) return;
-      const store = loadStore();
+      const store = getRequestStore(req);
       const mine = store.reports.filter((r) => r.reporterId === user.id || r.reportedUserId === user.id).map((r) => {
         const reportedUser = store.users.find((u) => u.id === r.reportedUserId);
         const { evidenceAttachmentPath: _ev, ...safe } = r;
@@ -4535,18 +5349,18 @@ var init_app = __esm({
       }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       res.json({ reports: mine });
     });
-    app.post("/api/reports/:reportId/appeal", (req, res) => {
+    app.post("/api/reports/:reportId/appeal", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
-        const store = loadStore();
+        const store = getRequestStore(req);
         const report = submitReportAppeal(
           store,
           req.params.reportId,
           user.id,
           String(req.body?.appealText ?? "")
         );
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         const { evidenceAttachmentPath: _ev, ...safe } = report;
         void _ev;
         res.json({ report: safe });
@@ -4563,7 +5377,7 @@ var init_app = __esm({
         });
         return;
       }
-      const store = loadStore();
+      const store = getRequestStore(req);
       const reports = store.reports.map((r) => {
         const reporter = store.users.find((u) => u.id === r.reporterId);
         const reported = store.users.find((u) => u.id === r.reportedUserId);
@@ -4582,31 +5396,36 @@ var init_app = __esm({
       }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       res.json({ reports });
     });
-    app.get("/api/moderation/reports/:reportId/attachment", (req, res) => {
-      const user = requireAuth(req, res);
-      if (!user || user.role !== "moderator") {
-        res.status(403).json({ error: "Moderator permissions required." });
-        return;
+    app.get("/api/moderation/reports/:reportId/attachment", async (req, res) => {
+      try {
+        const user = requireAuth(req, res);
+        if (!user) return;
+        if (user.role !== "moderator") {
+          res.status(403).json({ error: "Moderator permissions required." });
+          return;
+        }
+        const store = getRequestStore(req);
+        const report = store.reports.find((r) => r.id === req.params.reportId);
+        if (!report?.evidenceAttachmentPath) {
+          res.status(404).json({ error: "Attachment not found." });
+          return;
+        }
+        const asset = await readRequestMedia(req, "evidence", report.evidenceAttachmentPath);
+        if (!asset) {
+          res.status(404).json({ error: "Attachment file missing." });
+          return;
+        }
+        sendMediaAsset(res, asset);
+      } catch (err) {
+        handleError(res, err);
       }
-      const store = loadStore();
-      const report = store.reports.find((r) => r.id === req.params.reportId);
-      if (!report?.evidenceAttachmentPath) {
-        res.status(404).json({ error: "Attachment not found." });
-        return;
-      }
-      const filePath = resolveConfined(EVIDENCE_DIR, report.evidenceAttachmentPath);
-      if (!filePath || !fs3.existsSync(filePath)) {
-        res.status(404).json({ error: "Attachment file missing." });
-        return;
-      }
-      res.sendFile(filePath);
     });
-    app.post("/api/moderation/reports/:reportId/decision", (req, res) => {
+    app.post("/api/moderation/reports/:reportId/decision", async (req, res) => {
       try {
         const user = requireAuth(req, res);
         if (!user) return;
         const body = req.body;
-        const store = loadStore();
+        const store = getRequestStore(req);
         const result = applyModerationDecision(store, {
           reportId: req.params.reportId,
           moderatorId: user.id,
@@ -4615,7 +5434,7 @@ var init_app = __esm({
           rationale: body.rationale ?? "",
           evidenceReviewed: Boolean(body.evidenceReviewed)
         });
-        saveStore(store);
+        await saveStoreForRequest(req, store);
         res.json(result);
       } catch (err) {
         handleError(res, err);

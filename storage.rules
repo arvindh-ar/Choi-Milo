@@ -1,0 +1,11 @@
+rules_version = '2';
+
+// Demo uploads are written and proxied exclusively through the server API using the
+// Firebase Admin SDK (which bypasses these rules). Clients never get direct Storage access.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

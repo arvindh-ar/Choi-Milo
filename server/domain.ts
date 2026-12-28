@@ -750,6 +750,7 @@ export function buildMatchSummary(
     else exchangeStatus = 'waiting_their_answer';
   }
 
+  const conversationUnlocked = Boolean(qe.conversationUnlocked);
   const matchMessages = store.messages
     .filter((m) => m.matchId === match.id)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -772,7 +773,8 @@ export function buildMatchSummary(
     exchangeStatus,
     myMeetConsent,
     theirMeetConsent,
-    lastMessage: matchMessages[matchMessages.length - 1],
+    // Previews must obey the same unlock gate as the message thread.
+    lastMessage: conversationUnlocked ? matchMessages[matchMessages.length - 1] : undefined,
     milestones,
     // Strictly server-gated: NEVER include partnerPhotoUrl unless mutually revealed
     partnerPhotoUrl:
