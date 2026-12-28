@@ -1,7 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 
 export interface VerifiedFirebaseToken {
   uid: string;
@@ -29,7 +27,8 @@ function getProjectId(): string | null {
   }
 }
 
-function ensureAdminApp() {
+async function ensureAdminApp() {
+  const { getApp, getApps, initializeApp } = await import('firebase-admin/app');
   const projectId = getProjectId();
   if (!projectId) {
     throw new Error('Firebase project configuration is missing or incomplete.');
@@ -43,7 +42,8 @@ function ensureAdminApp() {
  * Does NOT call checkRevoked=true, getUser(), or Firestore Admin APIs.
  */
 export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseToken> {
-  const app = ensureAdminApp();
+  const app = await ensureAdminApp();
+  const { getAuth } = await import('firebase-admin/auth');
   const decoded = await getAuth(app).verifyIdToken(idToken);
   return {
     uid: decoded.uid,
