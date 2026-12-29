@@ -708,6 +708,17 @@ app.get('/api/bootstrap', async (req, res) => {
 app.post('/api/auth/demo', async (req, res) => {
   try {
     const authed = req as ChoiRequest;
+    const hadDemoToken = (authed.choiTokenCandidates ?? []).some((token) =>
+      isDemoSessionToken(token)
+    );
+    if (!authed.choiAuth && authed.choiAuthError && hadDemoToken) {
+      // A stale/unreadable demo cookie must not block a fresh demo login: discard
+      // it and create a new session below. If demo storage is genuinely broken,
+      // createSession surfaces an actionable configuration error instead.
+      authed.choiAuthError = undefined;
+      authed.choiAuth = null;
+      clearSessionCookie(req, res);
+    }
     if (authed.choiAuthError) throw authed.choiAuthError;
     const requestedUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
     const service = await getDemoSessionService();

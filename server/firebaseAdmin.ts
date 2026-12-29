@@ -64,7 +64,16 @@ export function loadFirebaseServiceAccount(): Record<string, unknown> | null {
     usableValue(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
   if (rawJson) {
     const normalized = rawJson.replace(/^'|'$/g, '');
-    const parsed = JSON.parse(normalized) as Record<string, unknown>;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(normalized) as Record<string, unknown>;
+    } catch (err) {
+      throw new Error(
+        `FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON (${
+          err instanceof Error ? err.message : 'parse error'
+        }). Paste the raw service-account JSON as one line without surrounding double quotes.`
+      );
+    }
     if (typeof parsed.private_key === 'string') {
       parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
     }

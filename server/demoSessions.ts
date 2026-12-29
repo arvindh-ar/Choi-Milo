@@ -71,6 +71,65 @@ export class DemoSessionConfigurationError extends Error {
   }
 }
 
+/**
+ * Translate raw Firebase/Firestore/Storage failures into actionable configuration
+ * errors so demo login shows "what to fix" instead of a generic 500.
+ */
+export function wrapFirebaseBackendError(operation: string, err: unknown): unknown {
+  if (
+    err instanceof DemoSessionConflictError ||
+    err instanceof DemoSessionExpiredError ||
+    err instanceof DemoSessionNotFoundError ||
+    err instanceof DemoSessionConfigurationError
+  ) {
+    return err;
+  }
+  const candidate = err as { code?: unknown; error?: { code?: unknown } };
+  const codeKey =
+    typeof candidate?.code === 'string'
+      ? candidate.code
+      : typeof candidate?.code === 'number'
+        ? candidate.code
+        : typeof candidate?.error?.code === 'number'
+          ? candidate.error.code
+          : '';
+  switch (codeKey) {
+    case 'permission-denied':
+    case 7:
+      return new DemoSessionConfigurationError(
+        `Firebase denied access while trying to ${operation} (permission-denied). Grant the service account the "Cloud Datastore User" role and make sure the Cloud Firestore API is enabled in Google Cloud IAM.`
+      );
+    case 'not-found':
+    case 5:
+      return new DemoSessionConfigurationError(
+        `Firestore could not ${operation}: the database was not found. Check FIREBASE_PROJECT_ID / FIREBASE_FIRESTORE_DATABASE_ID and that a Native-mode Firestore database exists in the Firebase console.`
+      );
+    case 'failed-precondition':
+    case 9:
+      return new DemoSessionConfigurationError(
+        `Firestore was not ready to ${operation} (failed-precondition). Make sure a Native-mode Firestore database is created and fully provisioned.`
+      );
+    case 'unauthenticated':
+    case 'invalid-credential':
+    case 'unauthenticated-error':
+    case 16:
+      return new DemoSessionConfigurationError(
+        `Firebase rejected the Admin credentials while trying to ${operation}. Re-check FIREBASE_SERVICE_ACCOUNT_JSON (or FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY) — it may be malformed or from another project.`
+      );
+    case 'already-exists':
+    case 6:
+      return new DemoSessionConfigurationError(
+        `Firestore reported a duplicate document while trying to ${operation}. Retry the demo login; if it persists, the session token collided and should be regenerated.`
+      );
+    default: {
+      const message = err instanceof Error ? err.message : String(err);
+      return new DemoSessionConfigurationError(
+        `Demo session storage failed to ${operation}: ${message}`
+      );
+    }
+  }
+}
+
 export function isDemoSessionToken(token: string | null | undefined): token is string {
   return typeof token === 'string' && DEMO_TOKEN_PATTERN.test(token);
 }
@@ -237,34 +296,50 @@ export function createFirestoreDemoSessionBackend(deps?: {
   return {
     async create(record) {
       assertSafeSessionId(record.sessionId);
-      const ref = await docRef(record.sessionId);
-      await ref.create(toDoc(record));
+      try {
+        const ref = await docRef(record.sessionId);
+        await ref.create(toDoc(record));
+      } catch (err) {
+        throw wrapFirebaseBackendError('create the demo session', err);
+      }
     },
     async get(sessionId) {
       if (!isDemoSessionToken(sessionId)) return null;
-      const ref = await docRef(sessionId);
-      const snap = await ref.get();
-      if (!snap.exists) return null;
-      return fromDoc(sessionId, snap.data() as Record<string, any> | undefined);
+      try {
+        const ref = await docRef(sessionId);
+        const snap = await ref.get();
+        if (!snap.exists) return null;
+        return fromDoc(sessionId, snap.data() as Record<string, any> | undefined);
+      } catch (err) {
+        throw wrapFirebaseBackendError('load the demo session', err);
+      }
     },
     async update(record, expectedVersion) {
       assertSafeSessionId(record.sessionId);
-      const db = await getDb();
-      const ref = await docRef(record.sessionId);
       const now = Date.now();
-      await db.runTransaction(async (tx: any) => {
-        const snap = await tx.get(ref);
-        if (!snap.exists) throw new DemoSessionExpiredError();
-        const data = snap.data() as Record<string, any>;
-        if (toMillis(data.expiresAt) <= now) throw new DemoSessionExpiredError();
-        if (data.version !== expectedVersion) throw new DemoSessionConflictError();
-        tx.set(ref, toDoc(record));
-      });
+      try {
+        const db = await getDb();
+        const ref = await docRef(record.sessionId);
+        await db.runTransaction(async (tx: any) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists) throw new DemoSessionExpiredError();
+          const data = snap.data() as Record<string, any>;
+          if (toMillis(data.expiresAt) <= now) throw new DemoSessionExpiredError();
+          if (data.version !== expectedVersion) throw new DemoSessionConflictError();
+          tx.set(ref, toDoc(record));
+        });
+      } catch (err) {
+        throw wrapFirebaseBackendError('save the demo session', err);
+      }
     },
     async delete(sessionId) {
       if (!isDemoSessionToken(sessionId)) return;
-      const ref = await docRef(sessionId);
-      await ref.delete();
+      try {
+        const ref = await docRef(sessionId);
+        await ref.delete();
+      } catch (err) {
+        throw wrapFirebaseBackendError('delete the demo session', err);
+      }
     },
   };
 }
@@ -281,44 +356,60 @@ export function createFirebaseStorageDemoMediaBackend(deps?: {
 
   return {
     async put(sessionId, fileName, buffer, contentType) {
-      const bucket = await getBucket();
-      await bucket.file(objectPath(sessionId, fileName)).save(buffer, {
-        resumable: false,
-        contentType,
-        metadata: {
-          cacheControl: 'private, no-store, max-age=0',
-        },
-      });
+      try {
+        const bucket = await getBucket();
+        await bucket.file(objectPath(sessionId, fileName)).save(buffer, {
+          resumable: false,
+          contentType,
+          metadata: {
+            cacheControl: 'private, no-store, max-age=0',
+          },
+        });
+      } catch (err) {
+        throw wrapFirebaseBackendError('upload demo media', err);
+      }
     },
     async get(sessionId, fileName) {
       if (!isDemoSessionToken(sessionId) || !isSafeFileName(fileName)) return null;
-      const bucket = await getBucket();
-      const file = bucket.file(objectPath(sessionId, fileName));
-      const [exists] = await file.exists();
-      if (!exists) return null;
-      const [buffer] = await file.download();
-      const [metadata] = await file.getMetadata().catch(() => [{}]);
-      return {
-        buffer: buffer as Buffer,
-        contentType:
-          (metadata && typeof metadata.contentType === 'string' && metadata.contentType) ||
-          contentTypeForFileName(fileName),
-      };
+      try {
+        const bucket = await getBucket();
+        const file = bucket.file(objectPath(sessionId, fileName));
+        const [exists] = await file.exists();
+        if (!exists) return null;
+        const [buffer] = await file.download();
+        const [metadata] = await file.getMetadata().catch(() => [{}]);
+        return {
+          buffer: buffer as Buffer,
+          contentType:
+            (metadata && typeof metadata.contentType === 'string' && metadata.contentType) ||
+            contentTypeForFileName(fileName),
+        };
+      } catch (err) {
+        throw wrapFirebaseBackendError('read demo media', err);
+      }
     },
     async delete(sessionId, fileName) {
       if (!isDemoSessionToken(sessionId)) return;
-      const bucket = await getBucket();
-      await bucket.file(objectPath(sessionId, fileName)).delete({ ignoreNotFound: true });
+      try {
+        const bucket = await getBucket();
+        await bucket.file(objectPath(sessionId, fileName)).delete({ ignoreNotFound: true });
+      } catch (err) {
+        throw wrapFirebaseBackendError('delete demo media', err);
+      }
     },
     async deleteAll(sessionId) {
       if (!isDemoSessionToken(sessionId)) return;
-      const bucket = await getBucket();
-      const [files] = await bucket.getFiles({ prefix: `${DEMO_MEDIA_PREFIX}/${sessionId}/` });
-      await Promise.all(
-        (files as Array<{ delete: (options?: { ignoreNotFound?: boolean }) => Promise<unknown> }>).map(
-          (file) => file.delete({ ignoreNotFound: true })
-        )
-      );
+      try {
+        const bucket = await getBucket();
+        const [files] = await bucket.getFiles({ prefix: `${DEMO_MEDIA_PREFIX}/${sessionId}/` });
+        await Promise.all(
+          (files as Array<{ delete: (options?: { ignoreNotFound?: boolean }) => Promise<unknown> }>).map(
+            (file) => file.delete({ ignoreNotFound: true })
+          )
+        );
+      } catch (err) {
+        throw wrapFirebaseBackendError('clean up demo media', err);
+      }
     },
   };
 }
@@ -471,8 +562,7 @@ export async function getDemoSessionService(): Promise<DemoSessionService> {
         );
       }
       const bucket = await getAdminStorageBucket().catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : 'Firebase Storage is not configured.';
-        throw new DemoSessionConfigurationError(message);
+        throw wrapFirebaseBackendError('initialize Firebase Storage access', err);
       });
       if (!bucket) {
         throw new DemoSessionConfigurationError('Firebase Storage bucket is not configured.');

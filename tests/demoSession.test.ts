@@ -3,9 +3,11 @@ import { after, before, describe, it } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import app from '../server/app.ts';
 import {
+  createFirestoreDemoSessionBackend,
   createMemoryDemoMediaBackend,
   createMemoryDemoSessionBackend,
   DemoSessionConflictError,
+  DemoSessionConfigurationError,
   DemoSessionService,
   generateDemoSessionToken,
   isDemoSessionToken,
@@ -130,6 +132,47 @@ describe('Demo-session sandbox service', () => {
     await service.deleteSession(s1.sessionId);
     assert.equal(await service.getMedia(s1.sessionId, 'photo-test.png'), null);
     assert.equal((await service.getMedia(s2.sessionId, 'photo-test.png'))?.buffer.toString(), 'two');
+  });
+
+  it('maps raw Firebase backend failures to actionable configuration errors', async () => {
+    const denied = Object.assign(new Error('Caller does not have permission.'), {
+      code: 'permission-denied',
+    });
+    const notFound = Object.assign(new Error('Collection not found.'), { code: 5 });
+
+    const backend = createFirestoreDemoSessionBackend({
+      getDb: async () => {
+        throw denied;
+      },
+    });
+    await assert.rejects(
+      () =>
+        backend.create({
+          sessionId: generateDemoSessionToken(),
+          activePersonaId: 'demo-aanya',
+          state: createDemoSeedSnapshot(),
+          version: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          expiresAt: 2,
+        }),
+      (err: unknown) =>
+        err instanceof DemoSessionConfigurationError &&
+        /Cloud Datastore User/.test(err.message)
+    );
+
+    const transactionless = createFirestoreDemoSessionBackend({
+      getDb: async () => {
+        throw notFound;
+      },
+    });
+    await assert.rejects(
+      () =>
+        transactionless.get(generateDemoSessionToken()),
+      (err: unknown) =>
+        err instanceof DemoSessionConfigurationError &&
+        /database was not found/.test(err.message)
+    );
   });
 });
 
@@ -307,6 +350,21 @@ describe('Demo-session HTTP isolation on Vercel-style serverless API', () => {
 
     const oldTokenUse = await call('/api/matches', { bearer: tokenA });
     assert.equal(oldTokenUse.status, 401);
+
+    // The stale cookie from browser A must not block a fresh demo login.
+    const loginWithStaleCookie = await call('/api/auth/demo', {
+      method: 'POST',
+      cookie: cookieA,
+      body: { userId: 'demo-tara' },
+    });
+    assert.equal(loginWithStaleCookie.status, 200);
+    assert.equal(loginWithStaleCookie.json.user.id, 'demo-tara');
+    assert.ok(isDemoSessionToken(loginWithStaleCookie.json.sessionToken));
+    assert.notEqual(loginWithStaleCookie.json.sessionToken, tokenA);
+    await call('/api/auth/logout', {
+      method: 'POST',
+      bearer: loginWithStaleCookie.json.sessionToken,
+    });
 
     const afterLogoutBoot = await call('/api/bootstrap', { bearer: tokenA });
     assert.equal(afterLogoutBoot.status, 200);
