@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "generate:demo-voices": "tsx scripts/generateDemoVoices.ts",
     "test": "node --import tsx --test tests/domain.test.ts tests/demoSession.test.ts tests/globalStore.test.ts tests/memberMedia.test.ts tests/sarvamMapping.test.ts tests/mediaDataUrl.test.ts"
   },
   "dependencies": {

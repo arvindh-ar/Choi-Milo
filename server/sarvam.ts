@@ -42,7 +42,7 @@ export function getSarvamDiagnostics(): SarvamDiagnostics {
       {
         id: 'tts',
         label: 'Text-to-Speech',
-        model: 'bulbul:v2',
+        model: 'bulbul:v3',
         configured,
         timeoutSec: 25,
         purpose: 'Indian voice playback, Hands-Free announcements & thread reading',
@@ -779,16 +779,46 @@ export async function translateWithSarvam(params: {
 }
 
 /**
- * Synthesize natural speech using Sarvam Bulbul TTS (`bulbul:v2`).
+ * Synthesize natural speech using Sarvam Bulbul TTS (`bulbul:v3`).
  */
 const ALLOWED_BULBUL_SPEAKERS = new Set([
-  'anushka',
-  'abhilash',
-  'manisha',
-  'vidya',
-  'arya',
-  'karun',
-  'hitesh',
+  'shubh',
+  'aditya',
+  'ritu',
+  'priya',
+  'neha',
+  'rahul',
+  'pooja',
+  'rohan',
+  'simran',
+  'kavya',
+  'amit',
+  'dev',
+  'ishita',
+  'shreya',
+  'ratan',
+  'varun',
+  'manan',
+  'sumit',
+  'roopa',
+  'kabir',
+  'aayan',
+  'ashutosh',
+  'advait',
+  'anand',
+  'tanya',
+  'tarun',
+  'sunny',
+  'mani',
+  'gokul',
+  'vijay',
+  'shruti',
+  'suhani',
+  'mohit',
+  'kavitha',
+  'rehan',
+  'soham',
+  'rupali',
 ]);
 
 export async function synthesizeSpeechWithSarvam(params: {
@@ -816,7 +846,7 @@ export async function synthesizeSpeechWithSarvam(params: {
   const speaker =
     params.speaker && ALLOWED_BULBUL_SPEAKERS.has(params.speaker.toLowerCase())
       ? params.speaker.toLowerCase()
-      : 'anushka';
+      : 'shubh';
   const pace =
     typeof params.pace === 'number' && Number.isFinite(params.pace)
       ? Math.min(1.5, Math.max(0.75, params.pace))
@@ -832,7 +862,7 @@ export async function synthesizeSpeechWithSarvam(params: {
       body: JSON.stringify({
         inputs: [input],
         target_language_code: targetCode,
-        model: 'bulbul:v2',
+        model: 'bulbul:v3',
         speaker,
         pace,
         enable_preprocessing: true,
@@ -863,7 +893,7 @@ export async function synthesizeSpeechWithSarvam(params: {
     return {
       configured: true,
       ok: true,
-      data: { audioDataUrl: `data:audio/wav;base64,${base64Audio}`, model: 'bulbul:v2', speaker },
+      data: { audioDataUrl: `data:audio/wav;base64,${base64Audio}`, model: 'bulbul:v3', speaker },
     };
   } catch (err) {
     return {
