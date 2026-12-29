@@ -141,7 +141,7 @@ async function main() {
 export const DEMO_VOICE_WAV_BASE64: Record<string, string> = {
 `;
   const footer = '\n};\n';
-  fs.writeFileSync(GENERATED_FILE, header + entries.join(',\n') + footer, 'utf8');
+  fs.writeFileSync(GENERATED_FILE, header + entries.join('\n') + footer, 'utf8');
   console.log(`\nWrote ${SPECS.length} clips to ${GENERATED_FILE}`);
   console.log('Next: commit the generated file, rebuild (npm run build:api), and redeploy.');
 }
