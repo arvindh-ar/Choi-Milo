@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { sarvamHttpFailure } from '../server/sarvam.ts';
+import { extractSarvamTags, sarvamHttpFailure } from '../server/sarvam.ts';
 
 describe('Sarvam HTTP failure mapping', () => {
   it('explains auth failures as an API-key problem', () => {
@@ -33,5 +33,75 @@ describe('Sarvam HTTP failure mapping', () => {
     assert.equal(r.statusCode, 502);
     assert.match(r.error, /HTTP 500/);
     assert.match(r.error, /internal error/);
+  });
+});
+
+describe('extractSarvamTags (tolerant 105B response parsing)', () => {
+  it('parses the standard schema', () => {
+    const raw = JSON.stringify({
+      tags: [
+        { name: 'storyteller', confidence: 0.9, category: 'communication_style' },
+        { name: 'warm', confidence: 0.8, category: 'delivery_style' },
+      ],
+      pitchVariation: 'moderate',
+      vibeScores: { warmth: 80 },
+      feedback: ['Nice pacing.'],
+    });
+    const { parsed, tags } = extractSarvamTags(raw);
+    assert.ok(parsed);
+    assert.equal(tags.length, 2);
+    assert.equal(tags[0].label, 'Storyteller');
+    assert.equal(tags[1].category, 'delivery_style');
+    assert.deepEqual(parsed!.feedback, ['Nice pacing.']);
+  });
+
+  it('accepts alternate tag keys (label / tag)', () => {
+    const raw = JSON.stringify({
+      tags: [{ label: 'calm' }, { tag: 'curious' }],
+    });
+    const { tags } = extractSarvamTags(raw);
+    assert.equal(tags.length, 2);
+    assert.equal(tags[0].label, 'Calm');
+    assert.equal(tags[1].label, 'Curious');
+  });
+
+  it('accepts a bare top-level array and communication_tags alias', () => {
+    const asArray = JSON.stringify([{ name: 'expressive' }]);
+    assert.equal(extractSarvamTags(asArray).tags.length, 1);
+
+    const asAlias = JSON.stringify({ communication_tags: [{ name: 'playful' }] });
+    assert.equal(extractSarvamTags(asAlias).tags.length, 1);
+  });
+
+  it('strips markdown fences before parsing', () => {
+    const raw = '```json\n{"tags":[{"name":"warm"}]}\n```';
+    assert.equal(extractSarvamTags(raw).tags.length, 1);
+  });
+
+  it('caps tags at 4 and drops items without any name key', () => {
+    const raw = JSON.stringify({
+      tags: [
+        { name: 'a' },
+        { confidence: 0.9 },
+        { name: 'b' },
+        { name: 'c' },
+        { name: 'd' },
+        { name: 'e' },
+      ],
+    });
+    const { tags } = extractSarvamTags(raw);
+    assert.equal(tags.length, 4);
+  });
+
+  it('returns empty results instead of throwing on invalid JSON', () => {
+    const { parsed, tags } = extractSarvamTags('not json at all');
+    assert.equal(parsed, null);
+    assert.equal(tags.length, 0);
+  });
+
+  it('returns empty tags for an empty tag list (soft-fail case)', () => {
+    const { parsed, tags } = extractSarvamTags('{"tags": []}');
+    assert.ok(parsed);
+    assert.equal(tags.length, 0);
   });
 });

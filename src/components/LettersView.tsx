@@ -647,7 +647,7 @@ export function LettersView({
       letterTimerRef.current = window.setInterval(() => {
         letterElapsedRef.current += 1;
         setRecordingSec(letterElapsedRef.current);
-        if (letterElapsedRef.current >= 60) {
+        if (letterElapsedRef.current >= MAX_AUDIO_SECONDS) {
           letterRecorderRef.current?.stop();
         }
       }, 1000);

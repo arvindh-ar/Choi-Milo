@@ -34,7 +34,7 @@ export function getSarvamDiagnostics(): SarvamDiagnostics {
       {
         id: 'stt',
         label: 'Speech-to-Text',
-        model: 'saaras:v3',
+        model: 'saaras:v4',
         configured,
         timeoutSec: 25,
         purpose: 'Code-mixed voice transcription & language detection',
@@ -165,6 +165,92 @@ function formatTagLabel(rawName: string): string {
 }
 
 /**
+ * Tolerantly extracts style tags from a Sarvam 105B response. LLMs emit several
+ * shapes (markdown fences, a bare top-level array, `communication_tags`, tag
+ * objects keyed `name`/`label`/`tag`) — accept them all instead of failing the
+ * save when the model phrases things differently.
+ */
+export function extractSarvamTags(rawContent: string): {
+  parsed: SarvamTagResponse | null;
+  tags: VoiceTag[];
+} {
+  let parsed: SarvamTagResponse | null = null;
+  try {
+    const cleaned = rawContent
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/```\s*$/i, '');
+    const value = JSON.parse(cleaned) as unknown;
+    if (Array.isArray(value)) {
+      parsed = { tags: value as SarvamTagResponse['tags'] };
+    } else if (value && typeof value === 'object') {
+      const obj = { ...(value as Record<string, unknown>) };
+      if (!obj.tags && Array.isArray(obj.communication_tags)) {
+        obj.tags = obj.communication_tags as SarvamTagResponse['tags'];
+      }
+      parsed = obj as SarvamTagResponse;
+    }
+  } catch {
+    return { parsed: null, tags: [] };
+  }
+
+  const rawItems = Array.isArray(parsed?.tags)
+    ? (parsed!.tags as unknown as Array<Record<string, unknown>>)
+    : [];
+  const tags = rawItems
+    .map((item) => (item && typeof item === 'object' ? item : {}))
+    .map((item): VoiceTag | null => {
+      const name = [item.name, item.label, item.tag].find(
+        (v): v is string => typeof v === 'string' && v.trim().length > 0
+      );
+      if (!name) return null;
+      const confidence = Math.min(1, Math.max(0.5, Number(item.confidence) || 0.85));
+      const category: VoiceTagCategory = VALID_CATEGORIES.has(item.category as VoiceTagCategory)
+        ? (item.category as VoiceTagCategory)
+        : 'communication_style';
+      return {
+        id: `tag-${crypto.randomUUID().slice(0, 8)}`,
+        label: formatTagLabel(name),
+        origin: 'model-descriptive' as const,
+        enabled: true,
+        confidence,
+        category,
+        confidenceNote: `${Math.round(confidence * 100)}% confidence · ${category.replace(/_/g, ' ')}`,
+      };
+    })
+    .filter((t): t is VoiceTag => t !== null)
+    .slice(0, 4);
+
+  return { parsed, tags };
+}
+
+/** Objective tags derived from measured audio metrics — used when the model returns none. */
+function fallbackTagsFromMetrics(
+  speakingPace: SpeechMetrics['speakingPace'],
+  vocalEnergy: SpeechMetrics['vocalEnergy']
+): VoiceTag[] {
+  const items: Array<[string, VoiceTagCategory]> = [
+    [
+      speakingPace === 'slow' ? 'thoughtful_measured_pace' : speakingPace === 'brisk' ? 'brisk_energetic_pace' : 'balanced_pace',
+      'delivery_style',
+    ],
+    [
+      vocalEnergy === 'calm' ? 'calm_delivery' : vocalEnergy === 'high' ? 'expressive_delivery' : 'steady_delivery',
+      'delivery_style',
+    ],
+  ];
+  return items.map(([name, category]) => ({
+    id: `tag-${crypto.randomUUID().slice(0, 8)}`,
+    label: formatTagLabel(name),
+    origin: 'model-descriptive' as const,
+    enabled: true,
+    confidence: 0.6,
+    category,
+    confidenceNote: 'Derived from measured audio pacing & energy',
+  }));
+}
+
+/**
  * Optional fast safety/moderation check using Sarvam Prism (`sarvam-prism` via `/v2/systemone`).
  * Rejects clearly unsafe transcripts with HTTP 422, while failing open if Prism is unavailable.
  */
@@ -223,7 +309,7 @@ async function checkSafetyWithPrism(
 
 /**
  * Analyzes a voice recording using Sarvam AI:
- * 1. Saaras v3 (`saaras:v3`) for multilingual speech-to-text & language ID (when audio is sent and no hint bypasses it).
+ * 1. Saaras v4 (`saaras:v4`) for multilingual speech-to-text & language ID (when audio is sent and no hint bypasses it).
  * 2. Sarvam Prism (`sarvam-prism`) [optional] for fast safety/moderation triage.
  * 3. Sarvam 105B (`sarvam-105b` via `/v2/chat/completions`) for structured communication-style tagging
  *    and encouraging speaking confidence feedback.
@@ -263,7 +349,7 @@ export async function analyzeWithSarvam(params: {
         type: params.mimeType || 'audio/wav',
       });
       formData.append('file', blob, params.fileName || 'recording.wav');
-      formData.append('model', 'saaras:v3');
+      formData.append('model', 'saaras:v4');
       formData.append('mode', 'transcribe');
 
       const sttRes = await fetch('https://api.sarvam.ai/speech-to-text', {
@@ -277,6 +363,14 @@ export async function analyzeWithSarvam(params: {
 
       if (!sttRes.ok) {
         const detail = await sttRes.text().catch(() => '');
+        if (/30\s*(sec|second)|duration|too long|length exceeds/i.test(detail)) {
+          return {
+            configured: true,
+            statusCode: 422,
+            error:
+              'The recording exceeds Sarvam STT\u2019s 30-second limit. Record a shorter take (up to 30 seconds) and try again.',
+          };
+        }
         return {
           configured: true,
           ...sarvamHttpFailure('transcribe your recording (Saaras STT)', sttRes.status, detail || 'Check the audio format.'),
@@ -333,124 +427,99 @@ export async function analyzeWithSarvam(params: {
       paceRef < 105 ? 'slow' : paceRef > 155 ? 'brisk' : 'moderate';
 
     // 3. Structured communication-style tagging with Sarvam 105B (/v2/chat/completions)
-    const llmRes = await fetch('https://api.sarvam.ai/v2/chat/completions', {
-      method: 'POST',
-      headers: {
-        'api-subscription-key': apiKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'sarvam-105b',
-        temperature: 0.3,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content: [
-              'You analyze short voice-dating prompt transcripts for Choi Milo.',
-              'Return ONLY valid JSON matching this exact schema:',
-              '{',
-              '  "tags": [{ "name": "snake_case_tag", "confidence": 0.0-1.0, "category": "communication_style" | "delivery_style" | "conversational" }],',
-              '  "pitchVariation": "steady" | "moderate" | "high",',
-              '  "vocalEnergy": "calm" | "moderate" | "high",',
-              '  "vibeScores": { "warmth": 0-100, "humor": 0-100, "pacing": 0-100, "energy": 0-100 },',
-              '  "feedback": ["short supportive tip 1", "short supportive tip 2"]',
-              '}',
-              'Rules:',
-              '- Provide 2 to 4 tags describing ONLY observable communication/delivery traits (e.g., storyteller, humorous_delivery, speaks_passionately, calm, expressive, conversational, thoughtful, curious, warm).',
-              '- vibeScores describe observable vocal warmth, lightness/humor, speaking pacing, and energy (0-100).',
-              '- NEVER infer clinical traits, mental health, intelligence, attractiveness, or trustworthiness.',
-              '- Provide 2 to 3 concise, encouraging feedback sentences.',
-            ].join('\n'),
-          },
-          {
-            role: 'user',
-            content: JSON.stringify({
-              promptTitle: params.promptTitle || 'Voice introduction',
-              durationSec: duration || 15,
-              speakingPace,
-              detectedLanguage,
-              transcript,
-            }),
-          },
-        ],
-      }),
-      signal: AbortSignal.timeout(25000),
+    const tagUserContent = JSON.stringify({
+      promptTitle: params.promptTitle || 'Voice introduction',
+      durationSec: duration || 15,
+      speakingPace,
+      detectedLanguage,
+      transcript,
     });
+    const buildTagSystemPrompt = (strict: boolean) =>
+      [
+        'You analyze short voice-dating prompt transcripts for Choi Milo.',
+        'Return ONLY valid JSON matching this exact schema:',
+        '{',
+        '  "tags": [{ "name": "snake_case_tag", "confidence": 0.0-1.0, "category": "communication_style" | "delivery_style" | "conversational" }],',
+        '  "pitchVariation": "steady" | "moderate" | "high",',
+        '  "vocalEnergy": "calm" | "moderate" | "high",',
+        '  "vibeScores": { "warmth": 0-100, "humor": 0-100, "pacing": 0-100, "energy": 0-100 },',
+        '  "feedback": ["short supportive tip 1", "short supportive tip 2"]',
+        '}',
+        'Rules:',
+        '- Provide 2 to 4 tags describing ONLY observable communication/delivery traits (e.g., storyteller, humorous_delivery, speaks_passionately, calm, expressive, conversational, thoughtful, curious, warm).',
+        '- vibeScores describe observable vocal warmth, lightness/humor, speaking pacing, and energy (0-100).',
+        '- NEVER infer clinical traits, mental health, intelligence, attractiveness, or trustworthiness.',
+        '- Provide 2 to 3 concise, encouraging feedback sentences.',
+        ...(strict
+          ? ['- IMPORTANT: the previous response had no tags. You MUST return 2 to 4 tags — for a short or plain transcript use general ones like "conversational" and "warm".']
+          : []),
+      ].join('\n');
 
-    if (!llmRes.ok) {
-      const detail = await llmRes.text().catch(() => '');
-      return {
-        configured: true,
-        ...sarvamHttpFailure('analyze voice style (Sarvam 105B)', llmRes.status, detail || llmRes.statusText),
-      };
-    }
-
-    const llmJson = (await llmRes.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const rawContent = llmJson.choices?.[0]?.message?.content;
-    if (!rawContent) {
-      return {
-        configured: true,
-        statusCode: 502,
-        error: 'Sarvam 105B returned an empty analysis response.',
-      };
-    }
-
-    let parsed: SarvamTagResponse;
-    try {
-      parsed = JSON.parse(rawContent) as SarvamTagResponse;
-    } catch {
-      return {
-        configured: true,
-        statusCode: 502,
-        error: 'Sarvam 105B returned invalid JSON for voice analysis.',
-      };
-    }
-
-    const tags: VoiceTag[] = (parsed.tags || [])
-      .filter((t) => typeof t.name === 'string' && t.name.trim().length > 0)
-      .slice(0, 4)
-      .map((t) => {
-        const confidence = Math.min(1, Math.max(0.5, Number(t.confidence) || 0.85));
-        const category: VoiceTagCategory = VALID_CATEGORIES.has(t.category as VoiceTagCategory)
-          ? (t.category as VoiceTagCategory)
-          : 'communication_style';
-        const label = formatTagLabel(t.name!);
-        return {
-          id: `tag-${crypto.randomUUID().slice(0, 8)}`,
-          label,
-          origin: 'model-descriptive' as const,
-          enabled: true,
-          confidence,
-          category,
-          confidenceNote: `${Math.round(confidence * 100)}% confidence · ${category.replace(/_/g, ' ')}`,
-        };
+    let parsed: SarvamTagResponse | null = null;
+    let tags: VoiceTag[] = [];
+    let lastRawContent = '';
+    // One firm retry: short transcripts sometimes yield an empty tag list.
+    for (let attempt = 0; attempt < 2 && tags.length === 0; attempt++) {
+      const llmRes = await fetch('https://api.sarvam.ai/v2/chat/completions', {
+        method: 'POST',
+        headers: {
+          'api-subscription-key': apiKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'sarvam-105b',
+          temperature: 0.3,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: buildTagSystemPrompt(attempt > 0) },
+            { role: 'user', content: tagUserContent },
+          ],
+        }),
+        signal: AbortSignal.timeout(25000),
       });
 
-    if (tags.length === 0) {
-      return {
-        configured: true,
-        statusCode: 502,
-        error: 'Sarvam 105B did not return any communication-style tags.',
+      if (!llmRes.ok) {
+        const detail = await llmRes.text().catch(() => '');
+        return {
+          configured: true,
+          ...sarvamHttpFailure('analyze voice style (Sarvam 105B)', llmRes.status, detail || llmRes.statusText),
+        };
+      }
+
+      const llmJson = (await llmRes.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
       };
+      lastRawContent = llmJson.choices?.[0]?.message?.content ?? '';
+      const extracted = extractSarvamTags(lastRawContent);
+      parsed = extracted.parsed;
+      tags = extracted.tags;
     }
 
     const speechMetrics: SpeechMetrics = {
       speakingPace,
       pitchRange: 'medium',
       pitchVariation: VALID_PITCH_VARIATION.has(
-        parsed.pitchVariation as SpeechMetrics['pitchVariation']
+        parsed?.pitchVariation as SpeechMetrics['pitchVariation']
       )
-        ? (parsed.pitchVariation as SpeechMetrics['pitchVariation'])
+        ? (parsed!.pitchVariation as SpeechMetrics['pitchVariation'])
         : 'moderate',
-      vocalEnergy: VALID_VOCAL_ENERGY.has(parsed.vocalEnergy as SpeechMetrics['vocalEnergy'])
-        ? (parsed.vocalEnergy as SpeechMetrics['vocalEnergy'])
+      vocalEnergy: VALID_VOCAL_ENERGY.has(parsed?.vocalEnergy as SpeechMetrics['vocalEnergy'])
+        ? (parsed!.vocalEnergy as SpeechMetrics['vocalEnergy'])
         : 'moderate',
     };
 
-    const feedbackList = (parsed.feedback || [])
+    if (tags.length === 0) {
+      // The transcript, metrics, and safety check are all real — never lose the
+      // recording because the model returned no style tags. Fall back to
+      // objective, measurement-derived tags instead of failing the request.
+      console.error(
+        '[sarvam 105b] no style tags in response:',
+        lastRawContent ? lastRawContent.slice(0, 400) : '(empty response)'
+      );
+      tags = fallbackTagsFromMetrics(speakingPace, speechMetrics.vocalEnergy);
+    }
+
+    const feedbackList = (parsed?.feedback || [])
       .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
       .slice(0, 3);
 
@@ -459,14 +528,14 @@ export async function analyzeWithSarvam(params: {
       return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : fallback;
     };
     const vibeScores: VoiceVibeScores = {
-      warmth: clampScore(parsed.vibeScores?.warmth, 78),
-      humor: clampScore(parsed.vibeScores?.humor, 64),
+      warmth: clampScore(parsed?.vibeScores?.warmth, 78),
+      humor: clampScore(parsed?.vibeScores?.humor, 64),
       pacing: clampScore(
-        parsed.vibeScores?.pacing,
+        parsed?.vibeScores?.pacing,
         speakingPace === 'slow' ? 42 : speakingPace === 'brisk' ? 78 : 60
       ),
       energy: clampScore(
-        parsed.vibeScores?.energy,
+        parsed?.vibeScores?.energy,
         speechMetrics.vocalEnergy === 'calm' ? 48 : speechMetrics.vocalEnergy === 'high' ? 84 : 66
       ),
     };
@@ -482,7 +551,7 @@ export async function analyzeWithSarvam(params: {
     };
 
     const models = [
-      ...(usedStt ? ['sarvam-saaras-v3'] : []),
+      ...(usedStt ? ['sarvam-saaras-v4'] : []),
       ...(prism.usedPrism ? ['sarvam-prism'] : []),
       'sarvam-105b',
     ];
@@ -1052,16 +1121,38 @@ export async function computeVoiceCompatibilityWithSarvam(params: {
     }
 
     const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-    const raw = json.choices?.[0]?.message?.content;
-    const parsed = raw ? (JSON.parse(raw) as Partial<VoiceCompatibilityInsight>) : {};
+    const raw = json.choices?.[0]?.message?.content ?? '';
+    let parsed: Partial<VoiceCompatibilityInsight> = {};
+    try {
+      parsed = raw
+        ? (JSON.parse(raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '')) as Partial<VoiceCompatibilityInsight>)
+        : {};
+    } catch {
+      parsed = {};
+    }
     const score = Math.min(99, Math.max(40, Math.round(Number(parsed.score) || 76)));
     const reason = (parsed.reason || '').trim();
     if (!reason) {
+      // Soft-fail: derive a warm, honest insight from what we actually know
+      // instead of blocking the compatibility card on a model quirk.
+      console.error('[sarvam 105b] empty compatibility insight:', raw.slice(0, 300));
+      const shared = (params.sharedInterests || []).slice(0, 2);
+      const fallbackReason = shared.length
+        ? `You both mention ${shared.join(' and ')} — an easy place to start talking.`
+        : `Your voices are both on the board — send a letter and hear where it goes.`;
       return {
         configured: true,
-        ok: false,
-        statusCode: 502,
-        error: 'Sarvam 105B returned an empty voice compatibility insight.',
+        ok: true,
+        data: {
+          score,
+          reason: fallbackReason,
+          highlights: shared.length
+            ? [`Shared interest: ${shared[0]}`]
+            : ['Compare again after recording more voice answers'],
+          pacingMatch: 'Complementary',
+          energyMatch: 'Aligned',
+          model: 'sarvam-105b',
+        },
       };
     }
 

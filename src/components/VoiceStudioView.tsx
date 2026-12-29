@@ -74,6 +74,7 @@ export function VoiceStudioView({
   const spokenRecorderRef = useRef<MediaRecorder | null>(null);
   const spokenStreamRef = useRef<MediaStream | null>(null);
   const spokenChunksRef = useRef<Blob[]>([]);
+  const spokenAutoStopRef = useRef<number | null>(null);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -87,6 +88,8 @@ export function VoiceStudioView({
   const stopTracksAndTimers = () => {
     if (timerRef.current) window.clearInterval(timerRef.current);
     if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
+    if (spokenAutoStopRef.current) window.clearInterval(spokenAutoStopRef.current);
+    spokenAutoStopRef.current = null;
     timerRef.current = null;
     rafRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -334,6 +337,8 @@ export function VoiceStudioView({
         if (ev.data.size > 0) spokenChunksRef.current.push(ev.data);
       };
       rec.onstop = async () => {
+        if (spokenAutoStopRef.current) window.clearInterval(spokenAutoStopRef.current);
+        spokenAutoStopRef.current = null;
         const finalType = rec.mimeType || 'audio/webm';
         const blob = new Blob(spokenChunksRef.current, { type: finalType });
         spokenStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -360,7 +365,7 @@ export function VoiceStudioView({
             setSpokenAnswers((prev) => ({ ...prev, [promptId]: res.transcript }));
           }
           onRecordingsChange([res.recording, ...recordings]);
-          onNotice('Voice prompt transcribed with Sarvam Saaras v3.', 'success');
+          onNotice('Voice prompt transcribed with Sarvam Saaras.', 'success');
         } catch (err) {
           onNotice(
             err instanceof Error
@@ -375,6 +380,13 @@ export function VoiceStudioView({
       spokenRecorderRef.current = rec;
       rec.start(200);
       setSpokenRecPromptId(promptId);
+      // Auto-stop at the Sarvam STT limit so prompt recordings never fail upload.
+      const spokenStartedAt = Date.now();
+      spokenAutoStopRef.current = window.setInterval(() => {
+        if ((Date.now() - spokenStartedAt) / 1000 >= MAX_AUDIO_SECONDS) {
+          rec.stop();
+        }
+      }, 1000);
     } catch {
       onNotice('Microphone permission is required for spoken onboarding.', 'error');
     }

@@ -57,7 +57,6 @@ const INTENTION_LABELS: { id: RelationshipIntention; label: string }[] = [
 ];
 
 type AuthMode = 'login' | 'signup' | 'forgot' | 'reset' | 'demo';
-type LoginMethod = 'password' | 'otp';
 
 interface OnboardingViewProps {
   demoPersonas: DemoPersonaSummary[];
@@ -85,8 +84,7 @@ export function OnboardingView({
   onNotice,
 }: OnboardingViewProps) {
   const [mode, setMode] = useState<AuthMode>(initialResetOobCode ? 'reset' : 'login');
-  const [loginMethod, setLoginMethod] = useState<LoginMethod>('password');
-  const [step, setStep] = useState(1); // 1: account, 2: mandatory OTP, 3: profile basics, 4: avatar & consent
+  const [step, setStep] = useState(1); // 1: account, 2: profile basics, 3: avatar & consent
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -96,9 +94,6 @@ export function OnboardingView({
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
-  const [loginOtpEmail, setLoginOtpEmail] = useState('');
-  const [loginOtpCode, setLoginOtpCode] = useState('');
-  const [loginOtpSent, setLoginOtpSent] = useState(false);
 
   // Forgot & Reset Password state
   const [forgotEmail, setForgotEmail] = useState('');
@@ -107,14 +102,10 @@ export function OnboardingView({
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [resetComplete, setResetComplete] = useState(false);
 
-  // Signup & Gmail/Email OTP state
-  const [signupMethod, setSignupMethod] = useState<'email-otp' | 'password'>('email-otp');
+  // Signup state (Email & Password)
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showSignupPassword, setShowSignupPassword] = useState(false);
-  const [signupOtpCode, setSignupOtpCode] = useState('');
-  const [signupOtpSent, setSignupOtpSent] = useState(false);
-  const [otpVerifiedUser, setOtpVerifiedUser] = useState<SelfUser | null>(null);
 
   // Profile fields
   const [ageConfirmed, setAgeConfirmed] = useState(false);
@@ -228,43 +219,6 @@ export function OnboardingView({
     }
   };
 
-  const handleSendLoginOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    clearFeedback();
-    try {
-      const cleaned = loginOtpEmail.trim().toLowerCase();
-      if (!cleaned.includes('@')) {
-        throw new Error('Please enter a valid Gmail or email address.');
-      }
-      await api.sendEmailOtp(cleaned);
-      setLoginOtpSent(true);
-      setInfoMsg(`A 6-digit verification code was sent to ${cleaned}. Check your inbox (and spam folder).`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not send email OTP.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerifyLoginOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    clearFeedback();
-    try {
-      const res = await api.verifyEmailOtp({
-        email: loginOtpEmail.trim().toLowerCase(),
-        code: loginOtpCode.trim(),
-        mode: 'login',
-      });
-      onAuthenticated(res.user);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid or expired OTP code.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -283,7 +237,7 @@ export function OnboardingView({
     } catch (err) {
       const fbMsg = formatFirebaseAuthError(err);
       setError(
-        `${fbMsg} If you signed up with server-side Email & Password or Gmail OTP, sign in using the Gmail OTP tab instead.`
+        `${fbMsg} Password reset works for Firebase accounts — if you signed up with Email & Password on this server, sign in directly with those credentials, or use Continue with Google.`
       );
     } finally {
       setBusy(false);
@@ -315,8 +269,8 @@ export function OnboardingView({
     }
   };
 
-  // Signup Step 1 -> Step 2 (Gmail/Email OTP) OR Step 3 (Email & Password)
-  const handleProceedToOtp = async () => {
+  // Signup Step 1 -> Step 2 (Email & Password)
+  const handleProceedToProfile = async () => {
     clearFeedback();
     if (!displayName.trim() || displayName.trim().length < 2) {
       setError('Please enter your display name.');
@@ -324,7 +278,7 @@ export function OnboardingView({
     }
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setError('Please enter a valid Gmail or email address.');
+      setError('Please enter a valid email address.');
       return;
     }
     if (!ageConfirmed) {
@@ -347,53 +301,11 @@ export function OnboardingView({
       return;
     }
 
-    if (signupMethod === 'password') {
-      if (password.length < 8) {
-        setError('Please choose a password with at least 8 characters.');
-        return;
-      }
-      setStep(3);
+    if (password.length < 8) {
+      setError('Please choose a password with at least 8 characters.');
       return;
     }
-
-    setBusy(true);
-    try {
-      await api.sendEmailOtp(cleanEmail);
-      setSignupOtpSent(true);
-      setStep(2);
-      setInfoMsg(`A 6-digit OTP verification code was sent to ${cleanEmail}. Check your inbox (and spam folder).`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not send Gmail/Email OTP.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerifySignupOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    clearFeedback();
-    try {
-      const res = await api.verifyEmailOtp({
-        email: email.trim().toLowerCase(),
-        code: signupOtpCode.trim(),
-        mode: 'signup',
-        displayName: displayName.trim(),
-        dateOfBirth,
-        ageConfirmed18Plus: ageConfirmed,
-      });
-      if (!res.isNewUser) {
-        onAuthenticated(res.user);
-        return;
-      }
-      setOtpVerifiedUser(res.user);
-      setInfoMsg('Email verified! Complete your reading-room profile below.');
-      setStep(3);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not verify OTP code.');
-    } finally {
-      setBusy(false);
-    }
+    setStep(2);
   };
 
   const handleCompleteSignup = async () => {
@@ -421,19 +333,13 @@ export function OnboardingView({
       },
     };
     try {
-      if (signupMethod === 'email-otp' && otpVerifiedUser) {
-        const res = await api.updateProfile(profilePayload);
-        await uploadOnboardingPhotoSafely();
-        onAuthenticated(res.user);
-      } else {
-        const res = await api.signup({
-          email: email.trim().toLowerCase(),
-          password,
-          ...profilePayload,
-        });
-        await uploadOnboardingPhotoSafely();
-        onAuthenticated(res.user);
-      }
+      const res = await api.signup({
+        email: email.trim().toLowerCase(),
+        password,
+        ...profilePayload,
+      });
+      await uploadOnboardingPhotoSafely();
+      onAuthenticated(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not finish creating account.');
     } finally {
@@ -466,7 +372,7 @@ export function OnboardingView({
     }
   };
 
-  const completionPct = Math.round((step / 4) * 100);
+  const completionPct = Math.round((step / 3) * 100);
 
   return (
     <div className="safe-pt safe-pb min-h-[100dvh] px-3 py-4 sm:px-6 sm:py-8 lg:px-10 lg:py-10">
@@ -512,7 +418,7 @@ export function OnboardingView({
             <div className="mx-auto mt-5 max-w-xs space-y-2 border-t border-[#F5E5D6]/15 pt-4 text-left text-xs text-[#E8D5C3]">
               <p className="flex items-center gap-2">
                 <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#D9A79E]" />
-                <span>Gmail OTP &amp; Google sign-in — no phone number needed</span>
+                <span>Google sign-in &amp; Email &amp; Password — no phone number needed</span>
               </p>
               <p className="flex items-center gap-2">
                 <Lock className="h-3.5 w-3.5 shrink-0 text-[#D9A79E]" />
@@ -575,7 +481,7 @@ export function OnboardingView({
               </div>
             )}
 
-            {/* LOGIN VIEW (Password OR OTP + Google + Forgot Password) */}
+            {/* LOGIN VIEW (Password + Google + Forgot Password) */}
             {mode === 'login' && (
               <div className="space-y-5">
                 <div>
@@ -605,40 +511,11 @@ export function OnboardingView({
 
                 <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
                   <span className="h-px flex-1 bg-[var(--border-subtle)]" />
-                  <span>or sign in with</span>
+                  <span>or sign in with email</span>
                   <span className="h-px flex-1 bg-[var(--border-subtle)]" />
                 </div>
 
-                {/* Switcher: Password vs OTP */}
-                <div className="grid grid-cols-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-well)] p-1">
-                  <button
-                    type="button"
-                    onClick={() => { clearFeedback(); setLoginMethod('password'); }}
-                    className={`flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-medium transition-colors cursor-pointer ${
-                      loginMethod === 'password'
-                        ? 'bg-[#4E372D] text-[#FBF1E6]'
-                        : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    <KeyRound className="h-3.5 w-3.5" />
-                    <span>Password</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { clearFeedback(); setLoginMethod('otp'); }}
-                    className={`flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-medium transition-colors cursor-pointer ${
-                      loginMethod === 'otp'
-                        ? 'bg-[#4E372D] text-[#FBF1E6]'
-                        : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    <Mail className="h-3.5 w-3.5" />
-                    <span>Gmail OTP</span>
-                  </button>
-                </div>
-
-                {loginMethod === 'password' ? (
-                  <form onSubmit={handlePasswordLogin} className="space-y-3.5">
+                <form onSubmit={handlePasswordLogin} className="space-y-3.5">
                     <label className="block space-y-1">
                       <span className="text-xs text-[var(--text-secondary)]">Email address</span>
                       <input
@@ -694,61 +571,6 @@ export function OnboardingView({
                       {busy ? 'Signing in…' : 'Sign in'}
                     </button>
                   </form>
-                ) : !loginOtpSent ? (
-                  <form onSubmit={handleSendLoginOtp} className="space-y-3.5">
-                    <label className="block space-y-1">
-                      <span className="text-xs text-[var(--text-secondary)]">Gmail or email address</span>
-                      <input
-                        type="email"
-                        required
-                        autoComplete="email"
-                        value={loginOtpEmail}
-                        onChange={(e) => setLoginOtpEmail(e.target.value)}
-                        placeholder="you@gmail.com"
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3.5 py-2.5 text-sm"
-                      />
-                    </label>
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="w-full rounded-full bg-[#684637] px-6 py-3 text-sm font-medium text-[#FBF1E6] hover:bg-[#5A3B2E] disabled:opacity-50 cursor-pointer"
-                    >
-                      {busy ? 'Sending code…' : 'Send 6-digit Gmail OTP'}
-                    </button>
-                  </form>
-                ) : (
-                  <form onSubmit={handleVerifyLoginOtp} className="space-y-3.5">
-                    <label className="block space-y-1">
-                      <span className="text-xs text-[var(--text-secondary)]">
-                        Enter 6-digit OTP sent to <span className="font-mono">{loginOtpEmail}</span>
-                      </span>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={6}
-                        required
-                        value={loginOtpCode}
-                        onChange={(e) => setLoginOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="123456"
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3.5 py-2.5 text-center font-mono text-lg tracking-[0.35em]"
-                      />
-                    </label>
-                    <button
-                      type="submit"
-                      disabled={busy || loginOtpCode.length < 6}
-                      className="w-full rounded-full bg-[#684637] px-6 py-3 text-sm font-medium text-[#FBF1E6] hover:bg-[#5A3B2E] disabled:opacity-50 cursor-pointer"
-                    >
-                      {busy ? 'Verifying…' : 'Verify & Sign in'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setLoginOtpSent(false); setLoginOtpCode(''); clearFeedback(); }}
-                      className="w-full text-xs text-[var(--text-secondary)] hover:underline cursor-pointer"
-                    >
-                      Change email address or resend code
-                    </button>
-                  </form>
-                )}
 
                 <div className="space-y-2.5 pt-1 text-center">
                   <p className="text-xs text-[var(--text-secondary)]">
@@ -971,7 +793,7 @@ export function OnboardingView({
                     <span>Back to sign in</span>
                   </button>
                   <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
-                    Step {step} of 4 · {completionPct}%
+                    Step {step} of 3 · {completionPct}%
                   </span>
                 </div>
 
@@ -987,29 +809,7 @@ export function OnboardingView({
                     <div>
                       <h2 className="font-serif text-2xl font-medium">Create your account</h2>
                       <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                        Sign up with Gmail OTP verification or Email &amp; Password — no phone number needed.
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-well)] p-1">
-                      <button
-                        type="button"
-                        onClick={() => { clearFeedback(); setSignupMethod('email-otp'); }}
-                        className={`rounded-full py-1.5 text-xs font-medium cursor-pointer ${
-                          signupMethod === 'email-otp' ? 'bg-[#4E372D] text-[#FBF1E6]' : 'text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        Gmail / Email OTP
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => { clearFeedback(); setSignupMethod('password'); }}
-                        className={`rounded-full py-1.5 text-xs font-medium cursor-pointer ${
-                          signupMethod === 'password' ? 'bg-[#4E372D] text-[#FBF1E6]' : 'text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        Email &amp; Password
-                      </button>
+                        Sign up with Email &amp; Password — no phone number needed.</p>
                     </div>
 
                     <div className="grid gap-3 sm:grid-cols-2">
@@ -1044,8 +844,7 @@ export function OnboardingView({
                       />
                     </label>
 
-                    {signupMethod === 'password' && (
-                      <label className="block space-y-1">
+                    <label className="block space-y-1">
                         <span className="text-xs text-[var(--text-secondary)]">Password (min 8 characters)</span>
                         <div className="relative">
                           <input
@@ -1065,7 +864,6 @@ export function OnboardingView({
                           </button>
                         </div>
                       </label>
-                    )}
 
                     <label className="flex items-start gap-2.5 text-xs text-[var(--text-secondary)] cursor-pointer">
                       <input
@@ -1082,60 +880,16 @@ export function OnboardingView({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={handleProceedToOtp}
+                      onClick={handleProceedToProfile}
                       className="flex w-full items-center justify-center gap-2 rounded-full bg-[#684637] px-6 py-2.5 text-sm font-medium text-[#FBF1E6] hover:bg-[#5A3B2E] disabled:opacity-50 cursor-pointer"
                     >
-                      <span>
-                        {signupMethod === 'email-otp'
-                          ? busy
-                            ? 'Sending Gmail OTP…'
-                            : 'Send Gmail OTP & Continue'
-                          : 'Continue to Profile'}
-                      </span>
+                      <span>Continue to Profile</span>
                       <ArrowRight className="h-4 w-4" />
                     </button>
                   </div>
                 )}
 
                 {step === 2 && (
-                  <form onSubmit={handleVerifySignupOtp} className="space-y-4">
-                    <div>
-                      <h2 className="font-serif text-2xl font-medium">Verify your Gmail (OTP)</h2>
-                      <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                        Enter the 6-digit verification code sent to{' '}
-                        <span className="font-mono text-[var(--text-primary)]">{email}</span>.
-                      </p>
-                    </div>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      required
-                      value={signupOtpCode}
-                      onChange={(e) => setSignupOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="123456"
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-4 py-3 text-center font-mono text-2xl tracking-[0.4em]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busy || signupOtpCode.length < 6}
-                      className="w-full rounded-full bg-[#684637] px-6 py-3 text-sm font-medium text-[#FBF1E6] hover:bg-[#5A3B2E] disabled:opacity-50 cursor-pointer"
-                    >
-                      {busy ? 'Verifying OTP…' : 'Verify OTP Code'}
-                    </button>
-                    {signupOtpSent && (
-                      <button
-                        type="button"
-                        onClick={() => { clearFeedback(); setStep(1); }}
-                        className="w-full text-xs text-[var(--text-secondary)] hover:underline cursor-pointer"
-                      >
-                        Edit email address or resend code
-                      </button>
-                    )}
-                  </form>
-                )}
-
-                {step === 3 && (
                   <div className="space-y-4">
                     <h2 className="font-serif text-2xl font-medium">Identity &amp; preferences</h2>
                     <div className="grid gap-3 sm:grid-cols-2">
@@ -1294,7 +1048,7 @@ export function OnboardingView({
                     </div>
                     <button
                       type="button"
-                      onClick={() => setStep(4)}
+                      onClick={() => setStep(3)}
                       className="flex w-full items-center justify-center gap-2 rounded-full bg-[#684637] px-6 py-2.5 text-sm font-medium text-[#FBF1E6] cursor-pointer"
                     >
                       <span>Continue to Avatar &amp; Vault</span>
@@ -1303,7 +1057,7 @@ export function OnboardingView({
                   </div>
                 )}
 
-                {step === 4 && (
+                {step === 3 && (
                   <div className="space-y-4">
                     <h2 className="font-serif text-2xl font-medium">Avatar, bio &amp; private vault</h2>
                     <div className="grid grid-cols-3 gap-2">
@@ -1393,7 +1147,7 @@ export function OnboardingView({
                 <strong className="text-[var(--text-primary)]">Private photo vault:</strong> Uploaded photographs are never served in discovery or pre-reveal API responses. Both people must independently consent before photos unlock.
               </p>
               <p>
-                <strong className="text-[var(--text-primary)]">Authentication security:</strong> Sign-in, OTP verification, and password resets are powered by Firebase Authentication. Passwords are never stored by Choi Milo.
+                <strong className="text-[var(--text-primary)]">Authentication security:</strong> Sign-in and password resets are powered by Firebase Authentication. Passwords are never stored by Choi Milo.
               </p>
               <p>
                 <strong className="text-[var(--text-primary)]">Respectful space:</strong> Ending a match or passing never penalizes your account. Harassment, threats, impersonation, or deceptive behaviour are reviewed by moderation under our Red Card policy.

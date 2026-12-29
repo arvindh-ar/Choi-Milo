@@ -1005,18 +1005,39 @@ var init_recommendation = __esm({
 });
 
 // server/firebaseAuth.ts
+function decodeUnverifiedJwtPayload(idToken) {
+  try {
+    const segment = idToken.split(".")[1];
+    if (!segment) return null;
+    return JSON.parse(Buffer.from(segment, "base64").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
 async function verifyFirebaseIdToken(idToken) {
   const app2 = await getFirebaseAdminApp();
   const { getAuth } = await import("firebase-admin/auth");
-  const decoded = await getAuth(app2).verifyIdToken(idToken);
-  return {
-    uid: decoded.uid,
-    email: decoded.email,
-    emailVerified: Boolean(decoded.email_verified),
-    phoneNumber: decoded.phone_number,
-    name: typeof decoded.name === "string" ? decoded.name : void 0,
-    signInProvider: decoded.firebase?.sign_in_provider
-  };
+  try {
+    const decoded = await getAuth(app2).verifyIdToken(idToken);
+    return {
+      uid: decoded.uid,
+      email: decoded.email,
+      emailVerified: Boolean(decoded.email_verified),
+      phoneNumber: decoded.phone_number,
+      name: typeof decoded.name === "string" ? decoded.name : void 0,
+      signInProvider: decoded.firebase?.sign_in_provider
+    };
+  } catch (err) {
+    const expectedProject = getFirebaseProjectId() ?? "(unset)";
+    const claims = decodeUnverifiedJwtPayload(idToken);
+    const tokenProject = typeof claims?.aud === "string" ? claims.aud : "(unreadable)";
+    if (tokenProject !== expectedProject) {
+      throw new Error(
+        `Firebase project mismatch: your sign-in token belongs to project "${tokenProject}", but the server verifies against "${expectedProject}". Align VITE_FIREBASE_PROJECT_ID (client) with the server project and redeploy.`
+      );
+    }
+    throw err;
+  }
 }
 var init_firebaseAuth = __esm({
   "server/firebaseAuth.ts"() {
@@ -1035,7 +1056,7 @@ function getSarvamDiagnostics() {
       {
         id: "stt",
         label: "Speech-to-Text",
-        model: "saaras:v3",
+        model: "saaras:v4",
         configured,
         timeoutSec: 25,
         purpose: "Code-mixed voice transcription & language detection"
@@ -1115,6 +1136,64 @@ function formatTagLabel(rawName) {
   if (!cleaned) return "";
   return cleaned.charAt(0).toUpperCase() + cleaned.slice(1).toLowerCase();
 }
+function extractSarvamTags(rawContent) {
+  let parsed = null;
+  try {
+    const cleaned = rawContent.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "");
+    const value = JSON.parse(cleaned);
+    if (Array.isArray(value)) {
+      parsed = { tags: value };
+    } else if (value && typeof value === "object") {
+      const obj = { ...value };
+      if (!obj.tags && Array.isArray(obj.communication_tags)) {
+        obj.tags = obj.communication_tags;
+      }
+      parsed = obj;
+    }
+  } catch {
+    return { parsed: null, tags: [] };
+  }
+  const rawItems = Array.isArray(parsed?.tags) ? parsed.tags : [];
+  const tags = rawItems.map((item) => item && typeof item === "object" ? item : {}).map((item) => {
+    const name = [item.name, item.label, item.tag].find(
+      (v) => typeof v === "string" && v.trim().length > 0
+    );
+    if (!name) return null;
+    const confidence = Math.min(1, Math.max(0.5, Number(item.confidence) || 0.85));
+    const category = VALID_CATEGORIES.has(item.category) ? item.category : "communication_style";
+    return {
+      id: `tag-${crypto2.randomUUID().slice(0, 8)}`,
+      label: formatTagLabel(name),
+      origin: "model-descriptive",
+      enabled: true,
+      confidence,
+      category,
+      confidenceNote: `${Math.round(confidence * 100)}% confidence \xB7 ${category.replace(/_/g, " ")}`
+    };
+  }).filter((t) => t !== null).slice(0, 4);
+  return { parsed, tags };
+}
+function fallbackTagsFromMetrics(speakingPace, vocalEnergy) {
+  const items = [
+    [
+      speakingPace === "slow" ? "thoughtful_measured_pace" : speakingPace === "brisk" ? "brisk_energetic_pace" : "balanced_pace",
+      "delivery_style"
+    ],
+    [
+      vocalEnergy === "calm" ? "calm_delivery" : vocalEnergy === "high" ? "expressive_delivery" : "steady_delivery",
+      "delivery_style"
+    ]
+  ];
+  return items.map(([name, category]) => ({
+    id: `tag-${crypto2.randomUUID().slice(0, 8)}`,
+    label: formatTagLabel(name),
+    origin: "model-descriptive",
+    enabled: true,
+    confidence: 0.6,
+    category,
+    confidenceNote: "Derived from measured audio pacing & energy"
+  }));
+}
 async function checkSafetyWithPrism(apiKey, transcript) {
   try {
     const res = await fetch("https://api.sarvam.ai/v2/systemone", {
@@ -1172,7 +1251,7 @@ async function analyzeWithSarvam(params) {
         type: params.mimeType || "audio/wav"
       });
       formData.append("file", blob, params.fileName || "recording.wav");
-      formData.append("model", "saaras:v3");
+      formData.append("model", "saaras:v4");
       formData.append("mode", "transcribe");
       const sttRes = await fetch("https://api.sarvam.ai/speech-to-text", {
         method: "POST",
@@ -1184,6 +1263,13 @@ async function analyzeWithSarvam(params) {
       });
       if (!sttRes.ok) {
         const detail = await sttRes.text().catch(() => "");
+        if (/30\s*(sec|second)|duration|too long|length exceeds/i.test(detail)) {
+          return {
+            configured: true,
+            statusCode: 422,
+            error: "The recording exceeds Sarvam STT\u2019s 30-second limit. Record a shorter take (up to 30 seconds) and try again."
+          };
+        }
         return {
           configured: true,
           ...sarvamHttpFailure("transcribe your recording (Saaras STT)", sttRes.status, detail || "Check the audio format.")
@@ -1224,119 +1310,93 @@ async function analyzeWithSarvam(params) {
     const speakingRateWpm = duration >= 3 && wordCount > 0 ? Math.round(wordCount / duration * 60) : void 0;
     const paceRef = speakingRateWpm ?? 120;
     const speakingPace = paceRef < 105 ? "slow" : paceRef > 155 ? "brisk" : "moderate";
-    const llmRes = await fetch("https://api.sarvam.ai/v2/chat/completions", {
-      method: "POST",
-      headers: {
-        "api-subscription-key": apiKey,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model: "sarvam-105b",
-        temperature: 0.3,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content: [
-              "You analyze short voice-dating prompt transcripts for Choi Milo.",
-              "Return ONLY valid JSON matching this exact schema:",
-              "{",
-              '  "tags": [{ "name": "snake_case_tag", "confidence": 0.0-1.0, "category": "communication_style" | "delivery_style" | "conversational" }],',
-              '  "pitchVariation": "steady" | "moderate" | "high",',
-              '  "vocalEnergy": "calm" | "moderate" | "high",',
-              '  "vibeScores": { "warmth": 0-100, "humor": 0-100, "pacing": 0-100, "energy": 0-100 },',
-              '  "feedback": ["short supportive tip 1", "short supportive tip 2"]',
-              "}",
-              "Rules:",
-              "- Provide 2 to 4 tags describing ONLY observable communication/delivery traits (e.g., storyteller, humorous_delivery, speaks_passionately, calm, expressive, conversational, thoughtful, curious, warm).",
-              "- vibeScores describe observable vocal warmth, lightness/humor, speaking pacing, and energy (0-100).",
-              "- NEVER infer clinical traits, mental health, intelligence, attractiveness, or trustworthiness.",
-              "- Provide 2 to 3 concise, encouraging feedback sentences."
-            ].join("\n")
-          },
-          {
-            role: "user",
-            content: JSON.stringify({
-              promptTitle: params.promptTitle || "Voice introduction",
-              durationSec: duration || 15,
-              speakingPace,
-              detectedLanguage,
-              transcript
-            })
-          }
-        ]
-      }),
-      signal: AbortSignal.timeout(25e3)
+    const tagUserContent = JSON.stringify({
+      promptTitle: params.promptTitle || "Voice introduction",
+      durationSec: duration || 15,
+      speakingPace,
+      detectedLanguage,
+      transcript
     });
-    if (!llmRes.ok) {
-      const detail = await llmRes.text().catch(() => "");
-      return {
-        configured: true,
-        ...sarvamHttpFailure("analyze voice style (Sarvam 105B)", llmRes.status, detail || llmRes.statusText)
-      };
-    }
-    const llmJson = await llmRes.json();
-    const rawContent = llmJson.choices?.[0]?.message?.content;
-    if (!rawContent) {
-      return {
-        configured: true,
-        statusCode: 502,
-        error: "Sarvam 105B returned an empty analysis response."
-      };
-    }
-    let parsed;
-    try {
-      parsed = JSON.parse(rawContent);
-    } catch {
-      return {
-        configured: true,
-        statusCode: 502,
-        error: "Sarvam 105B returned invalid JSON for voice analysis."
-      };
-    }
-    const tags = (parsed.tags || []).filter((t) => typeof t.name === "string" && t.name.trim().length > 0).slice(0, 4).map((t) => {
-      const confidence = Math.min(1, Math.max(0.5, Number(t.confidence) || 0.85));
-      const category = VALID_CATEGORIES.has(t.category) ? t.category : "communication_style";
-      const label = formatTagLabel(t.name);
-      return {
-        id: `tag-${crypto2.randomUUID().slice(0, 8)}`,
-        label,
-        origin: "model-descriptive",
-        enabled: true,
-        confidence,
-        category,
-        confidenceNote: `${Math.round(confidence * 100)}% confidence \xB7 ${category.replace(/_/g, " ")}`
-      };
-    });
-    if (tags.length === 0) {
-      return {
-        configured: true,
-        statusCode: 502,
-        error: "Sarvam 105B did not return any communication-style tags."
-      };
+    const buildTagSystemPrompt = (strict) => [
+      "You analyze short voice-dating prompt transcripts for Choi Milo.",
+      "Return ONLY valid JSON matching this exact schema:",
+      "{",
+      '  "tags": [{ "name": "snake_case_tag", "confidence": 0.0-1.0, "category": "communication_style" | "delivery_style" | "conversational" }],',
+      '  "pitchVariation": "steady" | "moderate" | "high",',
+      '  "vocalEnergy": "calm" | "moderate" | "high",',
+      '  "vibeScores": { "warmth": 0-100, "humor": 0-100, "pacing": 0-100, "energy": 0-100 },',
+      '  "feedback": ["short supportive tip 1", "short supportive tip 2"]',
+      "}",
+      "Rules:",
+      "- Provide 2 to 4 tags describing ONLY observable communication/delivery traits (e.g., storyteller, humorous_delivery, speaks_passionately, calm, expressive, conversational, thoughtful, curious, warm).",
+      "- vibeScores describe observable vocal warmth, lightness/humor, speaking pacing, and energy (0-100).",
+      "- NEVER infer clinical traits, mental health, intelligence, attractiveness, or trustworthiness.",
+      "- Provide 2 to 3 concise, encouraging feedback sentences.",
+      ...strict ? ['- IMPORTANT: the previous response had no tags. You MUST return 2 to 4 tags \u2014 for a short or plain transcript use general ones like "conversational" and "warm".'] : []
+    ].join("\n");
+    let parsed = null;
+    let tags = [];
+    let lastRawContent = "";
+    for (let attempt = 0; attempt < 2 && tags.length === 0; attempt++) {
+      const llmRes = await fetch("https://api.sarvam.ai/v2/chat/completions", {
+        method: "POST",
+        headers: {
+          "api-subscription-key": apiKey,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model: "sarvam-105b",
+          temperature: 0.3,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: buildTagSystemPrompt(attempt > 0) },
+            { role: "user", content: tagUserContent }
+          ]
+        }),
+        signal: AbortSignal.timeout(25e3)
+      });
+      if (!llmRes.ok) {
+        const detail = await llmRes.text().catch(() => "");
+        return {
+          configured: true,
+          ...sarvamHttpFailure("analyze voice style (Sarvam 105B)", llmRes.status, detail || llmRes.statusText)
+        };
+      }
+      const llmJson = await llmRes.json();
+      lastRawContent = llmJson.choices?.[0]?.message?.content ?? "";
+      const extracted = extractSarvamTags(lastRawContent);
+      parsed = extracted.parsed;
+      tags = extracted.tags;
     }
     const speechMetrics = {
       speakingPace,
       pitchRange: "medium",
       pitchVariation: VALID_PITCH_VARIATION.has(
-        parsed.pitchVariation
+        parsed?.pitchVariation
       ) ? parsed.pitchVariation : "moderate",
-      vocalEnergy: VALID_VOCAL_ENERGY.has(parsed.vocalEnergy) ? parsed.vocalEnergy : "moderate"
+      vocalEnergy: VALID_VOCAL_ENERGY.has(parsed?.vocalEnergy) ? parsed.vocalEnergy : "moderate"
     };
-    const feedbackList = (parsed.feedback || []).filter((f) => typeof f === "string" && f.trim().length > 0).slice(0, 3);
+    if (tags.length === 0) {
+      console.error(
+        "[sarvam 105b] no style tags in response:",
+        lastRawContent ? lastRawContent.slice(0, 400) : "(empty response)"
+      );
+      tags = fallbackTagsFromMetrics(speakingPace, speechMetrics.vocalEnergy);
+    }
+    const feedbackList = (parsed?.feedback || []).filter((f) => typeof f === "string" && f.trim().length > 0).slice(0, 3);
     const clampScore = (v, fallback) => {
       const n = Number(v);
       return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : fallback;
     };
     const vibeScores = {
-      warmth: clampScore(parsed.vibeScores?.warmth, 78),
-      humor: clampScore(parsed.vibeScores?.humor, 64),
+      warmth: clampScore(parsed?.vibeScores?.warmth, 78),
+      humor: clampScore(parsed?.vibeScores?.humor, 64),
       pacing: clampScore(
-        parsed.vibeScores?.pacing,
+        parsed?.vibeScores?.pacing,
         speakingPace === "slow" ? 42 : speakingPace === "brisk" ? 78 : 60
       ),
       energy: clampScore(
-        parsed.vibeScores?.energy,
+        parsed?.vibeScores?.energy,
         speechMetrics.vocalEnergy === "calm" ? 48 : speechMetrics.vocalEnergy === "high" ? 84 : 66
       )
     };
@@ -1348,7 +1408,7 @@ async function analyzeWithSarvam(params) {
       note: prism.usedPrism ? "Screened by Sarvam Prism safety moderation before playback." : "Audio transcript checked for clarity."
     };
     const models = [
-      ...usedStt ? ["sarvam-saaras-v3"] : [],
+      ...usedStt ? ["sarvam-saaras-v4"] : [],
       ...prism.usedPrism ? ["sarvam-prism"] : [],
       "sarvam-105b"
     ];
@@ -1778,16 +1838,30 @@ async function computeVoiceCompatibilityWithSarvam(params) {
       };
     }
     const json = await res.json();
-    const raw = json.choices?.[0]?.message?.content;
-    const parsed = raw ? JSON.parse(raw) : {};
+    const raw = json.choices?.[0]?.message?.content ?? "";
+    let parsed = {};
+    try {
+      parsed = raw ? JSON.parse(raw.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "")) : {};
+    } catch {
+      parsed = {};
+    }
     const score = Math.min(99, Math.max(40, Math.round(Number(parsed.score) || 76)));
     const reason = (parsed.reason || "").trim();
     if (!reason) {
+      console.error("[sarvam 105b] empty compatibility insight:", raw.slice(0, 300));
+      const shared = (params.sharedInterests || []).slice(0, 2);
+      const fallbackReason = shared.length ? `You both mention ${shared.join(" and ")} \u2014 an easy place to start talking.` : `Your voices are both on the board \u2014 send a letter and hear where it goes.`;
       return {
         configured: true,
-        ok: false,
-        statusCode: 502,
-        error: "Sarvam 105B returned an empty voice compatibility insight."
+        ok: true,
+        data: {
+          score,
+          reason: fallbackReason,
+          highlights: shared.length ? [`Shared interest: ${shared[0]}`] : ["Compare again after recording more voice answers"],
+          pacingMatch: "Complementary",
+          energyMatch: "Aligned",
+          model: "sarvam-105b"
+        }
       };
     }
     const validMatch = /* @__PURE__ */ new Set(["Aligned", "Complementary", "Distinct"]);
@@ -4501,8 +4575,12 @@ var init_app = __esm({
         let decoded;
         try {
           decoded = await verifyFirebaseIdToken(body.idToken);
-        } catch {
-          throw new DomainError("Could not verify your Firebase session token. Please sign in again.", 401);
+        } catch (err) {
+          const detail = err instanceof Error ? err.message.trim() : "";
+          throw new DomainError(
+            detail || "Could not verify your Firebase session token. Please sign in again.",
+            401
+          );
         }
         const store = await loadSharedStore();
         const cleanEmail = (decoded.email ?? "").trim().toLowerCase();
