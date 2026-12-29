@@ -18,6 +18,7 @@ import type {
 } from '../shared/types.ts';
 import { INTEREST_OPTIONS, MAX_MEDIA_BYTES } from '../shared/types.ts';
 import { measureWavBuffer } from './audioSynth.ts';
+import { parseDataUrl } from './mediaDataUrl.ts';
 import { getFirebaseTargetDiagnostics } from './firebaseAdmin.ts';
 import {
   DomainError,
@@ -626,26 +627,6 @@ function sendMediaAsset(
   asset: { buffer: Buffer; contentType: string }
 ): void {
   res.type(asset.contentType).send(asset.buffer);
-}
-
-function parseDataUrl(dataUrl: string, allowedMimes: string[], maxBytes: number): { buffer: Buffer; mime: string } {
-  const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
-  if (!match) {
-    throw new DomainError('Invalid media payload format.', 400);
-  }
-  const mime = match[1].split(';')[0].trim().toLowerCase();
-  if (!allowedMimes.includes(mime)) {
-    throw new DomainError(`Unsupported file type (${mime}).`, 400);
-  }
-  const buffer = Buffer.from(match[2], 'base64');
-  if (buffer.length === 0 || buffer.length > maxBytes) {
-    const limitKb = Math.round(maxBytes / 1024);
-    throw new DomainError(
-      `File is too large (${Math.round(buffer.length / 1024)} KB). Uploads must stay under ${limitKb} KB — images are auto-compressed on upload, so try a shorter recording or a different photo.`,
-      400
-    );
-  }
-  return { buffer, mime };
 }
 
 function extFromMime(mime: string): string {
