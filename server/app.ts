@@ -18,6 +18,7 @@ import type {
 } from '../shared/types.ts';
 import { INTEREST_OPTIONS, MAX_MEDIA_BYTES } from '../shared/types.ts';
 import { measureWavBuffer } from './audioSynth.ts';
+import { getFirebaseTargetDiagnostics } from './firebaseAdmin.ts';
 import {
   DomainError,
   advanceChronicleStage,
@@ -702,6 +703,8 @@ app.get('/api/health', (_req, res) => {
     ok: true,
     sarvamConfigured: isSarvamConfigured(),
     emailOtpConfigured: isEmailOtpProviderConfigured(),
+    // Non-secret: shows which Firebase project/database the server will call.
+    firebaseTarget: getFirebaseTargetDiagnostics(),
   });
 });
 
@@ -1599,6 +1602,13 @@ app.post('/api/voice/recordings/:id/analyze', async (req, res) => {
     const store = getRequestStore(req);
     const rec = store.voiceRecordings.find((r) => r.id === req.params.id && r.userId === user.id);
     if (!rec) throw new DomainError('Recording not found.', 404);
+
+    if (rec.isDemoSample) {
+      throw new DomainError(
+        'Demo sample clips are synthetic placeholders — there is no speech for Sarvam to analyze. Record your own voice in the Voice Studio to get a live analysis.',
+        422
+      );
+    }
 
     const fileName = path.basename(rec.audioUrl);
     const asset = await readRequestMedia(req, 'audio', fileName);

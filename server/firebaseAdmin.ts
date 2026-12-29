@@ -50,6 +50,37 @@ export function getFirestoreDatabaseId(): string {
   );
 }
 
+/**
+ * Non-secret description of the Firebase target the server is configured to call.
+ * Included in configuration errors so a project/database mismatch is visible
+ * immediately instead of requiring env-var archaeology.
+ */
+export function getFirebaseTargetDiagnostics(): string {
+  const projectId = getFirebaseProjectId() ?? '(unset)';
+  let credentialProject: string | null = null;
+  let credentialSubject: string | null = null;
+  try {
+    const serviceAccount = loadFirebaseServiceAccount();
+    if (serviceAccount) {
+      if (typeof serviceAccount.project_id === 'string') {
+        credentialProject = serviceAccount.project_id;
+      }
+      if (typeof serviceAccount.client_email === 'string') {
+        credentialSubject = serviceAccount.client_email.split('@').pop() ?? null;
+      }
+    }
+  } catch {
+    credentialSubject = 'malformed';
+  }
+  return (
+    `project="${projectId}", database="${getFirestoreDatabaseId()}"` +
+    (credentialProject && credentialProject !== projectId
+      ? `, service-account-project="${credentialProject}"`
+      : '') +
+    (credentialSubject ? `, service-account="${credentialSubject}"` : ', service-account=unset')
+  );
+}
+
 export function loadFirebaseServiceAccount(): Record<string, unknown> | null {
   const rawJson =
     usableValue(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) ||

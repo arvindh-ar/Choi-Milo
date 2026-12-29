@@ -155,6 +155,120 @@ var init_audioSynth = __esm({
   }
 });
 
+// server/firebaseAdmin.ts
+import fs from "node:fs";
+import path from "node:path";
+function readFirebaseFileConfig() {
+  if (cachedFileConfig !== void 0) return cachedFileConfig;
+  try {
+    const cfgPath = path.resolve(process.cwd(), "firebase-applet-config.json");
+    if (!fs.existsSync(cfgPath)) {
+      cachedFileConfig = null;
+      return null;
+    }
+    cachedFileConfig = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    return cachedFileConfig;
+  } catch {
+    cachedFileConfig = null;
+    return null;
+  }
+}
+function usableValue(value) {
+  const trimmed = value?.trim() || "";
+  if (!trimmed || trimmed === "remixed-project-id" || trimmed === "MY_FIREBASE_PROJECT_ID") {
+    return null;
+  }
+  return trimmed;
+}
+function getFirebaseProjectId() {
+  return usableValue(process.env.FIREBASE_PROJECT_ID) || usableValue(process.env.VITE_FIREBASE_PROJECT_ID) || usableValue(readFirebaseFileConfig()?.projectId);
+}
+function getFirestoreDatabaseId() {
+  return usableValue(process.env.FIREBASE_FIRESTORE_DATABASE_ID) || usableValue(process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID) || usableValue(readFirebaseFileConfig()?.firestoreDatabaseId) || "(default)";
+}
+function getFirebaseTargetDiagnostics() {
+  const projectId = getFirebaseProjectId() ?? "(unset)";
+  let credentialProject = null;
+  let credentialSubject = null;
+  try {
+    const serviceAccount = loadFirebaseServiceAccount();
+    if (serviceAccount) {
+      if (typeof serviceAccount.project_id === "string") {
+        credentialProject = serviceAccount.project_id;
+      }
+      if (typeof serviceAccount.client_email === "string") {
+        credentialSubject = serviceAccount.client_email.split("@").pop() ?? null;
+      }
+    }
+  } catch {
+    credentialSubject = "malformed";
+  }
+  return `project="${projectId}", database="${getFirestoreDatabaseId()}"` + (credentialProject && credentialProject !== projectId ? `, service-account-project="${credentialProject}"` : "") + (credentialSubject ? `, service-account="${credentialSubject}"` : ", service-account=unset");
+}
+function loadFirebaseServiceAccount() {
+  const rawJson = usableValue(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) || usableValue(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
+  if (rawJson) {
+    const normalized = rawJson.replace(/^'|'$/g, "");
+    let parsed;
+    try {
+      parsed = JSON.parse(normalized);
+    } catch (err) {
+      throw new Error(
+        `FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON (${err instanceof Error ? err.message : "parse error"}). Paste the raw service-account JSON as one line without surrounding double quotes.`
+      );
+    }
+    if (typeof parsed.private_key === "string") {
+      parsed.private_key = parsed.private_key.replace(/\\n/g, "\n");
+    }
+    return parsed;
+  }
+  const clientEmail = usableValue(process.env.FIREBASE_CLIENT_EMAIL);
+  const privateKey = usableValue(process.env.FIREBASE_PRIVATE_KEY);
+  if (clientEmail && privateKey) {
+    const serviceAccount = {
+      client_email: clientEmail,
+      private_key: privateKey.replace(/\\n/g, "\n")
+    };
+    const projectId = getFirebaseProjectId();
+    if (projectId) serviceAccount.project_id = projectId;
+    return serviceAccount;
+  }
+  return null;
+}
+function hasFirebaseAdminDataCredentials() {
+  try {
+    if (loadFirebaseServiceAccount()) return true;
+  } catch {
+    return true;
+  }
+  return Boolean(usableValue(process.env.GOOGLE_APPLICATION_CREDENTIALS));
+}
+async function getFirebaseAdminApp() {
+  const { getApp: getApp2, getApps, initializeApp, cert } = await import("firebase-admin/app");
+  if (getApps().length) return getApp2();
+  const projectId = getFirebaseProjectId();
+  if (!projectId) {
+    throw new Error("Firebase project configuration is missing or incomplete.");
+  }
+  const options = { projectId };
+  const serviceAccount = loadFirebaseServiceAccount();
+  if (serviceAccount) {
+    options.credential = cert(serviceAccount);
+  }
+  return initializeApp(options);
+}
+async function getAdminFirestore() {
+  const app2 = await getFirebaseAdminApp();
+  const { getFirestore } = await import("firebase-admin/firestore");
+  const databaseId = getFirestoreDatabaseId();
+  return databaseId && databaseId !== "(default)" ? getFirestore(app2, databaseId) : getFirestore(app2);
+}
+var cachedFileConfig;
+var init_firebaseAdmin = __esm({
+  "server/firebaseAdmin.ts"() {
+  }
+});
+
 // server/domain.ts
 import crypto from "node:crypto";
 function makePairKey(userId1, userId2) {
@@ -864,101 +978,6 @@ var init_recommendation = __esm({
   }
 });
 
-// server/firebaseAdmin.ts
-import fs from "node:fs";
-import path from "node:path";
-function readFirebaseFileConfig() {
-  if (cachedFileConfig !== void 0) return cachedFileConfig;
-  try {
-    const cfgPath = path.resolve(process.cwd(), "firebase-applet-config.json");
-    if (!fs.existsSync(cfgPath)) {
-      cachedFileConfig = null;
-      return null;
-    }
-    cachedFileConfig = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-    return cachedFileConfig;
-  } catch {
-    cachedFileConfig = null;
-    return null;
-  }
-}
-function usableValue(value) {
-  const trimmed = value?.trim() || "";
-  if (!trimmed || trimmed === "remixed-project-id" || trimmed === "MY_FIREBASE_PROJECT_ID") {
-    return null;
-  }
-  return trimmed;
-}
-function getFirebaseProjectId() {
-  return usableValue(process.env.FIREBASE_PROJECT_ID) || usableValue(process.env.VITE_FIREBASE_PROJECT_ID) || usableValue(readFirebaseFileConfig()?.projectId);
-}
-function getFirestoreDatabaseId() {
-  return usableValue(process.env.FIREBASE_FIRESTORE_DATABASE_ID) || usableValue(process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID) || usableValue(readFirebaseFileConfig()?.firestoreDatabaseId) || "(default)";
-}
-function loadFirebaseServiceAccount() {
-  const rawJson = usableValue(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) || usableValue(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
-  if (rawJson) {
-    const normalized = rawJson.replace(/^'|'$/g, "");
-    let parsed;
-    try {
-      parsed = JSON.parse(normalized);
-    } catch (err) {
-      throw new Error(
-        `FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON (${err instanceof Error ? err.message : "parse error"}). Paste the raw service-account JSON as one line without surrounding double quotes.`
-      );
-    }
-    if (typeof parsed.private_key === "string") {
-      parsed.private_key = parsed.private_key.replace(/\\n/g, "\n");
-    }
-    return parsed;
-  }
-  const clientEmail = usableValue(process.env.FIREBASE_CLIENT_EMAIL);
-  const privateKey = usableValue(process.env.FIREBASE_PRIVATE_KEY);
-  if (clientEmail && privateKey) {
-    const serviceAccount = {
-      client_email: clientEmail,
-      private_key: privateKey.replace(/\\n/g, "\n")
-    };
-    const projectId = getFirebaseProjectId();
-    if (projectId) serviceAccount.project_id = projectId;
-    return serviceAccount;
-  }
-  return null;
-}
-function hasFirebaseAdminDataCredentials() {
-  try {
-    if (loadFirebaseServiceAccount()) return true;
-  } catch {
-    return true;
-  }
-  return Boolean(usableValue(process.env.GOOGLE_APPLICATION_CREDENTIALS));
-}
-async function getFirebaseAdminApp() {
-  const { getApp: getApp2, getApps, initializeApp, cert } = await import("firebase-admin/app");
-  if (getApps().length) return getApp2();
-  const projectId = getFirebaseProjectId();
-  if (!projectId) {
-    throw new Error("Firebase project configuration is missing or incomplete.");
-  }
-  const options = { projectId };
-  const serviceAccount = loadFirebaseServiceAccount();
-  if (serviceAccount) {
-    options.credential = cert(serviceAccount);
-  }
-  return initializeApp(options);
-}
-async function getAdminFirestore() {
-  const app2 = await getFirebaseAdminApp();
-  const { getFirestore } = await import("firebase-admin/firestore");
-  const databaseId = getFirestoreDatabaseId();
-  return databaseId && databaseId !== "(default)" ? getFirestore(app2, databaseId) : getFirestore(app2);
-}
-var cachedFileConfig;
-var init_firebaseAdmin = __esm({
-  "server/firebaseAdmin.ts"() {
-  }
-});
-
 // server/firebaseAuth.ts
 async function verifyFirebaseIdToken(idToken) {
   const app2 = await getFirebaseAdminApp();
@@ -1029,6 +1048,37 @@ function getSarvamDiagnostics() {
       }
     ],
     note: configured ? "SARVAM_API_KEY is active on the server. All Sarvam calls execute server-side." : "SARVAM_API_KEY is missing on this server. Live Sarvam AI calls return HTTP 503 until configured."
+  };
+}
+function sarvamHttpFailure(action, status, detail) {
+  const detailText = detail ? ` Sarvam said: ${detail.slice(0, 160)}` : "";
+  if (status === 401 || status === 403) {
+    return {
+      statusCode: 502,
+      error: `Sarvam rejected the API key while trying to ${action} (HTTP ${status}). Check that SARVAM_API_KEY is valid and active for this project.${detailText}`
+    };
+  }
+  if (status === 402) {
+    return {
+      statusCode: 502,
+      error: `Sarvam AI is out of credits while trying to ${action} (HTTP 402). Top up your Sarvam subscription at dashboard.sarvam.ai and retry.${detailText}`
+    };
+  }
+  if (status === 404) {
+    return {
+      statusCode: 502,
+      error: `Sarvam AI could not find the requested model or endpoint while trying to ${action} (HTTP 404). The model may have been renamed or your plan may lack access to it.${detailText}`
+    };
+  }
+  if (status === 429) {
+    return {
+      statusCode: 429,
+      error: `Sarvam AI rate-limited the request while trying to ${action} (HTTP 429). Wait a few seconds and try again.${detailText}`
+    };
+  }
+  return {
+    statusCode: 502,
+    error: `Sarvam AI request failed while trying to ${action} (HTTP ${status}).${detailText}`
   };
 }
 function isSarvamConfigured() {
@@ -1110,8 +1160,7 @@ async function analyzeWithSarvam(params) {
         const detail = await sttRes.text().catch(() => "");
         return {
           configured: true,
-          statusCode: 502,
-          error: `Sarvam Saaras STT failed (HTTP ${sttRes.status}). ${detail ? detail.slice(0, 180) : "Check API key and audio format."}`
+          ...sarvamHttpFailure("transcribe your recording (Saaras STT)", sttRes.status, detail || "Check the audio format.")
         };
       }
       const sttJson = await sttRes.json();
@@ -1197,8 +1246,7 @@ async function analyzeWithSarvam(params) {
       const detail = await llmRes.text().catch(() => "");
       return {
         configured: true,
-        statusCode: 502,
-        error: `Sarvam 105B analysis failed (HTTP ${llmRes.status}). ${detail ? detail.slice(0, 180) : llmRes.statusText}`
+        ...sarvamHttpFailure("analyze voice style (Sarvam 105B)", llmRes.status, detail || llmRes.statusText)
       };
     }
     const llmJson = await llmRes.json();
@@ -1343,8 +1391,7 @@ async function moderateTextWithSarvam(text, context = "dating correspondence") {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam Prism safety moderation failed (HTTP ${res.status}).`
+        ...sarvamHttpFailure("check safety with Prism", res.status)
       };
     }
     const json = await res.json();
@@ -1404,8 +1451,7 @@ async function translateWithSarvam(params) {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam translation failed (HTTP ${res.status}). ${detail.slice(0, 160)}`
+        ...sarvamHttpFailure("translate text (Mayura)", res.status, detail)
       };
     }
     const json = await res.json();
@@ -1471,8 +1517,7 @@ async function synthesizeSpeechWithSarvam(params) {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam Bulbul TTS failed (HTTP ${res.status}). ${detail.slice(0, 160)}`
+        ...sarvamHttpFailure("synthesize speech (Bulbul TTS)", res.status, detail)
       };
     }
     const json = await res.json();
@@ -1541,8 +1586,7 @@ async function suggestIcebreakerWithSarvam(params) {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam 105B icebreaker failed (HTTP ${res.status}).`
+        ...sarvamHttpFailure("suggest an icebreaker (Sarvam 105B)", res.status)
       };
     }
     const json = await res.json();
@@ -1618,8 +1662,7 @@ async function polishBioWithSarvam(params) {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam 105B bio polish failed (HTTP ${res.status}).`
+        ...sarvamHttpFailure("polish your bio (Sarvam 105B)", res.status)
       };
     }
     const json = await res.json();
@@ -1705,8 +1748,7 @@ async function computeVoiceCompatibilityWithSarvam(params) {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam 105B voice compatibility failed (HTTP ${res.status}).`
+        ...sarvamHttpFailure("compute voice compatibility (Sarvam 105B)", res.status)
       };
     }
     const json = await res.json();
@@ -1809,8 +1851,7 @@ async function draftProfileFromVoiceWithSarvam(params) {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam 105B profile drafting failed (HTTP ${res.status}).`
+        ...sarvamHttpFailure("draft your profile (Sarvam 105B)", res.status)
       };
     }
     const json = await res.json();
@@ -1891,8 +1932,7 @@ async function suggestChemistryFollowUpWithSarvam(params) {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam 105B chemistry prompt failed (HTTP ${res.status}).`
+        ...sarvamHttpFailure("suggest a chemistry follow-up (Sarvam 105B)", res.status)
       };
     }
     const json = await res.json();
@@ -3009,6 +3049,10 @@ function wrapFirebaseBackendError(operation, err) {
   }
   const candidate = err;
   const codeKey = typeof candidate?.code === "string" ? candidate.code : typeof candidate?.code === "number" ? candidate.code : typeof candidate?.error?.code === "number" ? candidate.error.code : "";
+  console.error(
+    `[firebase backend] failed to ${operation} (code=${codeKey || "unknown"}):`,
+    err instanceof Error ? err.message : err
+  );
   switch (codeKey) {
     case "permission-denied":
     case 7:
@@ -3018,7 +3062,7 @@ function wrapFirebaseBackendError(operation, err) {
     case "not-found":
     case 5:
       return new DemoSessionConfigurationError(
-        `Firestore could not ${operation}: the database was not found. Check FIREBASE_PROJECT_ID / FIREBASE_FIRESTORE_DATABASE_ID and that a Native-mode Firestore database exists in the Firebase console.`
+        `Firestore could not ${operation}: the database was not found. The server is calling ${getFirebaseTargetDiagnostics()}. Make sure that exact project has a Native-mode Firestore database in the Firebase console, and clear FIREBASE_FIRESTORE_DATABASE_ID / VITE_FIREBASE_FIRESTORE_DATABASE_ID unless you deliberately created a named database.`
       );
     case "failed-precondition":
     case 9:
@@ -4082,6 +4126,7 @@ var init_app = __esm({
   "server/app.ts"() {
     init_types();
     init_audioSynth();
+    init_firebaseAdmin();
     init_domain();
     init_recommendation();
     init_firebaseAuth();
@@ -4142,7 +4187,9 @@ var init_app = __esm({
       res.json({
         ok: true,
         sarvamConfigured: isSarvamConfigured(),
-        emailOtpConfigured: isEmailOtpProviderConfigured()
+        emailOtpConfigured: isEmailOtpProviderConfigured(),
+        // Non-secret: shows which Firebase project/database the server will call.
+        firebaseTarget: getFirebaseTargetDiagnostics()
       });
     });
     app.get("/api/bootstrap", async (req, res) => {
@@ -4838,6 +4885,12 @@ var init_app = __esm({
         const store = getRequestStore(req);
         const rec = store.voiceRecordings.find((r) => r.id === req.params.id && r.userId === user.id);
         if (!rec) throw new DomainError("Recording not found.", 404);
+        if (rec.isDemoSample) {
+          throw new DomainError(
+            "Demo sample clips are synthetic placeholders \u2014 there is no speech for Sarvam to analyze. Record your own voice in the Voice Studio to get a live analysis.",
+            422
+          );
+        }
         const fileName = path4.basename(rec.audioUrl);
         const asset = await readRequestMedia(req, "audio", fileName);
         if (!asset) {
