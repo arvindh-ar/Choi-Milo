@@ -34,7 +34,7 @@ import type {
   VoiceSafetyInfo,
   VoiceRecording,
 } from '../../shared/types.ts';
-import { BULBUL_VOICES, CURATED_PROMPTS, CURATED_QUESTIONS, MAX_AUDIO_SECONDS } from '../../shared/types.ts';
+import { BULBUL_VOICES, CURATED_PROMPTS, CURATED_QUESTIONS, MAX_AUDIO_SECONDS, MAX_MEDIA_BYTES } from '../../shared/types.ts';
 import { api, type SelfUser } from '../lib/api.ts';
 import { blobToDataUrl, formatDuration, measureAudioBlob } from '../lib/audio.ts';
 import {
@@ -557,6 +557,15 @@ export function LettersView({
         const blob = new Blob(letterChunksRef.current, { type: finalType });
         cleanupLetterRecorder();
         if (wasCancelled || blob.size === 0 || !activeMatch) return;
+        if (blob.size > MAX_MEDIA_BYTES) {
+          onNotice(
+            `This voice letter is ${Math.round(blob.size / 1024)} KB — keep voice clips under ${Math.round(
+              MAX_MEDIA_BYTES / 1024
+            )} KB. Record a shorter take (up to ${MAX_AUDIO_SECONDS}s) and try again.`,
+            'error'
+          );
+          return;
+        }
 
         setProcessingVoiceLetter(true);
         try {

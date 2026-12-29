@@ -218,6 +218,17 @@ export function VoiceStudioView({
 
   const handleSave = async () => {
     if (!previewBlob) return;
+    if (previewBlob.size > MAX_MEDIA_BYTES) {
+      // Some browsers (e.g. Safari) ignore the low-bitrate setting; tell the user
+      // exactly what to do instead of letting the server reject with a 400.
+      onNotice(
+        `This recording is ${Math.round(previewBlob.size / 1024)} KB — uploads must stay under ${Math.round(
+          MAX_MEDIA_BYTES / 1024
+        )} KB. Delete and re-record a shorter take (keep it around 30 seconds on this browser).`,
+        'error'
+      );
+      return;
+    }
     setSaving(true);
     try {
       const dataUrl = await blobToDataUrl(previewBlob);
@@ -330,6 +341,15 @@ export function VoiceStudioView({
         spokenRecorderRef.current = null;
         setSpokenRecPromptId(null);
         if (blob.size === 0) return;
+        if (blob.size > MAX_MEDIA_BYTES) {
+          onNotice(
+            `This prompt recording is ${Math.round(blob.size / 1024)} KB — keep voice clips under ${Math.round(
+              MAX_MEDIA_BYTES / 1024
+            )} KB. Record a shorter take and try again.`,
+            'error'
+          );
+          return;
+        }
 
         setSpokenTranscribingId(promptId);
         try {
@@ -618,6 +638,10 @@ export function VoiceStudioView({
                   <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)] tabular-nums">
                     <span>Duration: {measured.durationSec.toFixed(1)}s</span>
                     <span>·</span>
+                    <span>
+                      Size: {previewBlob ? Math.round(previewBlob.size / 1024) : 0} / {Math.round(MAX_MEDIA_BYTES / 1024)} KB
+                    </span>
+                    <span>·</span>
                     <span>Loudness: {(measured.rmsLevel * 100).toFixed(1)}%</span>
                     <span>·</span>
                     <span>Silence: {Math.round(measured.silenceRatio * 100)}%</span>
@@ -808,15 +832,17 @@ export function VoiceStudioView({
                     <h3 className="mt-1 font-serif text-lg font-medium">{rec.promptText}</h3>
                   </div>
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={analyzingId === rec.id}
-                      onClick={() => handleAnalyze(rec.id)}
-                      className="flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] px-3.5 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-muted)] disabled:opacity-50 cursor-pointer"
-                    >
-                      <Sparkles className="h-3.5 w-3.5 text-[#A96B63]" />
-                      <span>{analyzingId === rec.id ? 'Analyzing…' : 'Analyze with Sarvam'}</span>
-                    </button>
+                    {!rec.isDemoSample && (
+                      <button
+                        type="button"
+                        disabled={analyzingId === rec.id}
+                        onClick={() => handleAnalyze(rec.id)}
+                        className="flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] px-3.5 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-muted)] disabled:opacity-50 cursor-pointer"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-[#A96B63]" />
+                        <span>{analyzingId === rec.id ? 'Analyzing…' : 'Analyze with Sarvam'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleDeleteRec(rec.id)}

@@ -84,6 +84,47 @@ const VALID_CATEGORIES = new Set<VoiceTagCategory>([
   'conversational',
 ]);
 
+/**
+ * Maps a failing Sarvam HTTP response to a user-actionable error. The five Sarvam
+ * models share one subscription key, so auth/credit/quota problems look identical
+ * across capabilities — spell out the fix instead of surfacing a bare 502.
+ */
+export function sarvamHttpFailure(
+  action: string,
+  status: number,
+  detail?: string
+): { statusCode: number; error: string } {
+  const detailText = detail ? ` Sarvam said: ${detail.slice(0, 160)}` : '';
+  if (status === 401 || status === 403) {
+    return {
+      statusCode: 502,
+      error: `Sarvam rejected the API key while trying to ${action} (HTTP ${status}). Check that SARVAM_API_KEY is valid and active for this project.${detailText}`,
+    };
+  }
+  if (status === 402) {
+    return {
+      statusCode: 502,
+      error: `Sarvam AI is out of credits while trying to ${action} (HTTP 402). Top up your Sarvam subscription at dashboard.sarvam.ai and retry.${detailText}`,
+    };
+  }
+  if (status === 404) {
+    return {
+      statusCode: 502,
+      error: `Sarvam AI could not find the requested model or endpoint while trying to ${action} (HTTP 404). The model may have been renamed or your plan may lack access to it.${detailText}`,
+    };
+  }
+  if (status === 429) {
+    return {
+      statusCode: 429,
+      error: `Sarvam AI rate-limited the request while trying to ${action} (HTTP 429). Wait a few seconds and try again.${detailText}`,
+    };
+  }
+  return {
+    statusCode: 502,
+    error: `Sarvam AI request failed while trying to ${action} (HTTP ${status}).${detailText}`,
+  };
+}
+
 const VALID_PITCH_VARIATION = new Set<SpeechMetrics['pitchVariation']>([
   'steady',
   'moderate',
@@ -238,8 +279,7 @@ export async function analyzeWithSarvam(params: {
         const detail = await sttRes.text().catch(() => '');
         return {
           configured: true,
-          statusCode: 502,
-          error: `Sarvam Saaras STT failed (HTTP ${sttRes.status}). ${detail ? detail.slice(0, 180) : 'Check API key and audio format.'}`,
+          ...sarvamHttpFailure('transcribe your recording (Saaras STT)', sttRes.status, detail || 'Check the audio format.'),
         };
       }
 
@@ -342,8 +382,7 @@ export async function analyzeWithSarvam(params: {
       const detail = await llmRes.text().catch(() => '');
       return {
         configured: true,
-        statusCode: 502,
-        error: `Sarvam 105B analysis failed (HTTP ${llmRes.status}). ${detail ? detail.slice(0, 180) : llmRes.statusText}`,
+        ...sarvamHttpFailure('analyze voice style (Sarvam 105B)', llmRes.status, detail || llmRes.statusText),
       };
     }
 
@@ -557,8 +596,7 @@ export async function moderateTextWithSarvam(
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam Prism safety moderation failed (HTTP ${res.status}).`,
+        ...sarvamHttpFailure('check safety with Prism', res.status),
       };
     }
 
@@ -641,8 +679,7 @@ export async function translateWithSarvam(params: {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam translation failed (HTTP ${res.status}). ${detail.slice(0, 160)}`,
+        ...sarvamHttpFailure('translate text (Mayura)', res.status, detail),
       };
     }
 
@@ -739,8 +776,7 @@ export async function synthesizeSpeechWithSarvam(params: {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam Bulbul TTS failed (HTTP ${res.status}). ${detail.slice(0, 160)}`,
+        ...sarvamHttpFailure('synthesize speech (Bulbul TTS)', res.status, detail),
       };
     }
 
@@ -822,8 +858,7 @@ export async function suggestIcebreakerWithSarvam(params: {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam 105B icebreaker failed (HTTP ${res.status}).`,
+        ...sarvamHttpFailure('suggest an icebreaker (Sarvam 105B)', res.status),
       };
     }
 
@@ -911,8 +946,7 @@ export async function polishBioWithSarvam(params: {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam 105B bio polish failed (HTTP ${res.status}).`,
+        ...sarvamHttpFailure('polish your bio (Sarvam 105B)', res.status),
       };
     }
 
@@ -1013,8 +1047,7 @@ export async function computeVoiceCompatibilityWithSarvam(params: {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam 105B voice compatibility failed (HTTP ${res.status}).`,
+        ...sarvamHttpFailure('compute voice compatibility (Sarvam 105B)', res.status),
       };
     }
 
@@ -1145,8 +1178,7 @@ export async function draftProfileFromVoiceWithSarvam(params: {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam 105B profile drafting failed (HTTP ${res.status}).`,
+        ...sarvamHttpFailure('draft your profile (Sarvam 105B)', res.status),
       };
     }
 
@@ -1253,8 +1285,7 @@ export async function suggestChemistryFollowUpWithSarvam(params: {
       return {
         configured: true,
         ok: false,
-        statusCode: 502,
-        error: `Sarvam 105B chemistry prompt failed (HTTP ${res.status}).`,
+        ...sarvamHttpFailure('suggest a chemistry follow-up (Sarvam 105B)', res.status),
       };
     }
 

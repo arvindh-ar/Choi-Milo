@@ -2,7 +2,11 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import type { StoreSchema } from '../shared/types.ts';
 import { DomainError } from './domain.ts';
-import { getAdminFirestore, hasFirebaseAdminDataCredentials } from './firebaseAdmin.ts';
+import {
+  getAdminFirestore,
+  getFirebaseTargetDiagnostics,
+  hasFirebaseAdminDataCredentials,
+} from './firebaseAdmin.ts';
 import { createDemoSeedSnapshot } from './store.ts';
 
 export const DEMO_SESSION_TOKEN_PREFIX = 'ds_';
@@ -91,6 +95,12 @@ export function wrapFirebaseBackendError(operation: string, err: unknown): unkno
         : typeof candidate?.error?.code === 'number'
           ? candidate.error.code
           : '';
+  // Surface the raw failure (code + message) in server logs — mapped errors are
+  // returned to the client but never logged by handleError.
+  console.error(
+    `[firebase backend] failed to ${operation} (code=${codeKey || 'unknown'}):`,
+    err instanceof Error ? err.message : err
+  );
   switch (codeKey) {
     case 'permission-denied':
     case 7:
@@ -100,7 +110,7 @@ export function wrapFirebaseBackendError(operation: string, err: unknown): unkno
     case 'not-found':
     case 5:
       return new DemoSessionConfigurationError(
-        `Firestore could not ${operation}: the database was not found. Check FIREBASE_PROJECT_ID / FIREBASE_FIRESTORE_DATABASE_ID and that a Native-mode Firestore database exists in the Firebase console.`
+        `Firestore could not ${operation}: the database was not found. The server is calling ${getFirebaseTargetDiagnostics()}. Make sure that exact project has a Native-mode Firestore database in the Firebase console, and clear FIREBASE_FIRESTORE_DATABASE_ID / VITE_FIREBASE_FIRESTORE_DATABASE_ID unless you deliberately created a named database.`
       );
     case 'failed-precondition':
     case 9:
