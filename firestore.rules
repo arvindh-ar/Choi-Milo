@@ -12,6 +12,21 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Demo media (per-session uploads) is server-only (Admin SDK bypasses rules).
+    match /demoMedia/{docId} {
+      allow read, write: if false;
+    }
+
+    // Real-member uploaded media (photos, voice, evidence) is server-only.
+    match /memberMedia/{docId} {
+      allow read, write: if false;
+    }
+
+    // Shared real-member store document is server-only.
+    match /choiGlobalStore/{docId} {
+      allow read, write: if false;
+    }
+
     // ---- Shared hardened primitives ----
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');

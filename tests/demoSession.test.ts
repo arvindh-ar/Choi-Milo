@@ -4,10 +4,12 @@ import type { AddressInfo } from 'node:net';
 import app from '../server/app.ts';
 import {
   createFirestoreDemoSessionBackend,
+  createFirestoreDemoMediaBackend,
   createMemoryDemoMediaBackend,
   createMemoryDemoSessionBackend,
   DemoSessionConflictError,
   DemoSessionConfigurationError,
+  DemoSessionNotFoundError,
   DemoSessionService,
   generateDemoSessionToken,
   isDemoSessionToken,
@@ -403,5 +405,108 @@ describe('Demo-session HTTP isolation on Vercel-style serverless API', () => {
       method: 'POST',
       bearer: reloginA.json.sessionToken,
     });
+  });
+});
+
+describe('Firestore-backed demo media backend', () => {
+  function makeMediaStubDb() {
+    const docs = new Map<string, Record<string, unknown>>();
+    return {
+      docs,
+      db: {
+        collection: (name: string) => ({
+          doc: (id: string) => {
+            const key = `${name}/${id}`;
+            return {
+              async get() {
+                return { exists: docs.has(key), data: () => docs.get(key) };
+              },
+              async set(data: Record<string, unknown>) {
+                docs.set(key, data);
+              },
+              async delete() {
+                docs.delete(key);
+              },
+            };
+          },
+          where(field: string, _op: string, value: unknown) {
+            return {
+              async get() {
+                return {
+                  docs: Array.from(docs.entries())
+                    .filter(([key, data]) => key.startsWith(`${name}/`) && data[field] === value)
+                    .map(([key]) => ({ ref: { async delete() { docs.delete(key); } } })),
+                };
+              },
+            };
+          },
+        }),
+      },
+    };
+  }
+
+  it('stores, reads, and cleans up media per session in Firestore', async () => {
+    const { db, docs } = makeMediaStubDb();
+    const backend = createFirestoreDemoMediaBackend({ getDb: async () => db, ttlMs: 60_000 });
+    const sessionId = generateDemoSessionToken();
+
+    await backend.put(sessionId, 'photo-x.png', Buffer.from('hello'), 'image/png');
+    assert.ok(docs.has(`demoMedia/${sessionId}__photo-x.png`));
+    const stored = docs.get(`demoMedia/${sessionId}__photo-x.png`)!;
+    assert.equal(stored.sessionId, sessionId);
+    assert.equal(Buffer.from(stored.data as string, 'base64').toString(), 'hello');
+    assert.equal(stored.contentType, 'image/png');
+    assert.ok(stored.expiresAt instanceof Date, 'carries expiresAt for the optional TTL policy');
+
+    const asset = await backend.get(sessionId, 'photo-x.png');
+    assert.ok(asset);
+    assert.equal(asset.buffer.toString(), 'hello');
+    assert.equal(asset.contentType, 'image/png');
+    assert.equal(await backend.get(sessionId, 'missing.png'), null);
+
+    // Another session's media is untouched by deleteAll.
+    const otherSession = generateDemoSessionToken();
+    await backend.put(otherSession, 'photo-y.png', Buffer.from('other'), 'image/png');
+    await backend.deleteAll(sessionId);
+    assert.equal(await backend.get(sessionId, 'photo-x.png'), null);
+    assert.equal((await backend.get(otherSession, 'photo-y.png'))!.buffer.toString(), 'other');
+  });
+
+  it('rejects unsafe file names and invalid session tokens', async () => {
+    const { db, docs } = makeMediaStubDb();
+    const backend = createFirestoreDemoMediaBackend({ getDb: async () => db, ttlMs: 60_000 });
+
+    await assert.rejects(
+      () => backend.put(generateDemoSessionToken(), '../escape.png', Buffer.from('x'), 'image/png'),
+      (err: unknown) => err instanceof Error && /Invalid demo media file name|not found/.test(err.message)
+    );
+    await assert.rejects(
+      () => backend.put('not-a-token', 'photo.png', Buffer.from('x'), 'image/png'),
+      (err: unknown) => err instanceof DemoSessionNotFoundError
+    );
+    assert.equal(docs.size, 0);
+
+    // Reads/deletes with invalid tokens are silently ignored instead of crashing.
+    assert.equal(await backend.get('not-a-token', 'photo.png'), null);
+    await backend.delete('not-a-token', 'photo.png');
+    await backend.deleteAll('not-a-token');
+    assert.equal(docs.size, 0);
+  });
+
+  it('maps Firestore failures to actionable configuration errors', async () => {
+    const notFound = Object.assign(new Error('5 NOT_FOUND'), { code: 5 });
+    const backend = createFirestoreDemoMediaBackend({
+      getDb: async () => {
+        throw notFound;
+      },
+      ttlMs: 60_000,
+    });
+    await assert.rejects(
+      () => backend.put(generateDemoSessionToken(), 'photo.png', Buffer.from('x'), 'image/png'),
+      (err: unknown) =>
+        err instanceof DemoSessionConfigurationError &&
+        /upload demo media/.test(err.message) &&
+        /database was not found/.test(err.message)
+    );
   });
 });

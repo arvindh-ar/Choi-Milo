@@ -34,7 +34,7 @@ import type {
   VoiceSafetyInfo,
   VoiceRecording,
 } from '../../shared/types.ts';
-import { BULBUL_VOICES, CURATED_PROMPTS, CURATED_QUESTIONS } from '../../shared/types.ts';
+import { BULBUL_VOICES, CURATED_PROMPTS, CURATED_QUESTIONS, MAX_AUDIO_SECONDS } from '../../shared/types.ts';
 import { api, type SelfUser } from '../lib/api.ts';
 import { blobToDataUrl, formatDuration, measureAudioBlob } from '../lib/audio.ts';
 import {
@@ -545,7 +545,7 @@ export function LettersView({
         : MediaRecorder.isTypeSupported('audio/webm')
           ? 'audio/webm'
           : '';
-      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 24_000 }) : new MediaRecorder(stream);
       letterChunksRef.current = [];
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) letterChunksRef.current.push(ev.data);
@@ -1747,7 +1747,7 @@ export function LettersView({
                               <span>
                                 {processingVoiceLetter
                                   ? 'Transcribing & translating with Sarvam…'
-                                  : 'Tap to record voice letter'}
+                                  : `Tap to record voice letter (up to ${MAX_AUDIO_SECONDS}s)`}
                               </span>
                             </button>
                             <button

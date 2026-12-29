@@ -26,7 +26,7 @@ import {
   LANGUAGE_OPTIONS,
 } from '../../shared/types.ts';
 import { api, type DemoPersonaSummary, type SelfUser } from '../lib/api.ts';
-import { blobToDataUrl } from '../lib/audio.ts';
+import { compressImageToDataUrl, MEDIA_LIMIT_HINT } from '../lib/mediaCompress.ts';
 import {
   auth,
   confirmPasswordReset,
@@ -457,12 +457,8 @@ export function OnboardingView({
   const handlePhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      setError('Private photo must be under 3 MB.');
-      return;
-    }
     try {
-      const dataUrl = await blobToDataUrl(file);
+      const dataUrl = await compressImageToDataUrl(file);
       setPrivatePhotoDataUrl(dataUrl);
       setError(null);
     } catch {
@@ -1335,9 +1331,12 @@ export function OnboardingView({
                       className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-3.5 py-2 text-sm"
                     />
                     <div className="flex items-center justify-between gap-3 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)]/55 p-3">
-                      <span className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-                        <Lock className="h-3.5 w-3.5 text-[#A96B63]" />
-                        {privatePhotoDataUrl ? 'Private photo sealed' : 'Optional private photo (sealed)'}
+                      <span className="flex flex-col items-start gap-0.5 text-xs text-[var(--text-secondary)]">
+                        <span className="flex items-center gap-1.5">
+                          <Lock className="h-3.5 w-3.5 text-[#A96B63]" />
+                          {privatePhotoDataUrl ? 'Private photo sealed' : 'Optional private photo (sealed)'}
+                        </span>
+                        <span className="text-[10px]">{MEDIA_LIMIT_HINT.photo}</span>
                       </span>
                       <label className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-strong)] px-3 py-1 text-[11px] font-medium">
                         <Upload className="h-3 w-3" />

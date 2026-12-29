@@ -2,18 +2,14 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import type { StoreSchema } from '../shared/types.ts';
 import { DomainError } from './domain.ts';
-import {
-  getAdminFirestore,
-  getAdminStorageBucket,
-  hasFirebaseAdminDataCredentials,
-} from './firebaseAdmin.ts';
+import { getAdminFirestore, hasFirebaseAdminDataCredentials } from './firebaseAdmin.ts';
 import { createDemoSeedSnapshot } from './store.ts';
 
 export const DEMO_SESSION_TOKEN_PREFIX = 'ds_';
 export const DEFAULT_DEMO_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const DEMO_TOKEN_PATTERN = /^ds_[A-Za-z0-9_-]{32,64}$/;
 const DEMO_SESSION_COLLECTION = 'demoSessions';
-const DEMO_MEDIA_PREFIX = 'demo-sessions';
+const DEMO_MEDIA_COLLECTION = 'demoMedia';
 
 export interface DemoSessionRecord {
   sessionId: string;
@@ -99,7 +95,7 @@ export function wrapFirebaseBackendError(operation: string, err: unknown): unkno
     case 'permission-denied':
     case 7:
       return new DemoSessionConfigurationError(
-        `Firebase denied access while trying to ${operation} (permission-denied). Grant the service account the "Cloud Datastore User" and "Storage Object Admin" roles, and make sure the Cloud Firestore API and Cloud Storage are enabled in Google Cloud IAM.`
+        `Firebase denied access while trying to ${operation} (permission-denied). Grant the service account the "Cloud Datastore User" role and make sure the Cloud Firestore API is enabled in Google Cloud IAM.`
       );
     case 'not-found':
     case 5:
@@ -346,27 +342,38 @@ export function createFirestoreDemoSessionBackend(deps?: {
   };
 }
 
-export function createFirebaseStorageDemoMediaBackend(deps?: {
-  getBucket?: () => Promise<any>;
+/**
+ * Demo media (uploads made inside a sandbox) lives in Firestore, one document per
+ * file, so no Cloud Storage bucket or billing account is required. Documents carry
+ * the session TTL so a forgotten TTL policy still leaves them cleanable, and
+ * deleteAll removes every document belonging to a session.
+ */
+export function createFirestoreDemoMediaBackend(deps?: {
+  getDb?: () => Promise<any>;
+  ttlMs?: number;
 }): DemoMediaBackend {
-  const getBucket = deps?.getBucket ?? getAdminStorageBucket;
-  const objectPath = (sessionId: string, fileName: string) => {
-    assertSafeSessionId(sessionId);
-    assertSafeFileName(fileName);
-    return `${DEMO_MEDIA_PREFIX}/${sessionId}/${fileName}`;
-  };
+  const getDb = deps?.getDb ?? getAdminFirestore;
+  const ttlMs = deps?.ttlMs ?? parseTtlMs();
+
+  const collectionRef = async () => (await getDb()).collection(DEMO_MEDIA_COLLECTION);
+  const docId = (sessionId: string, fileName: string) => `${sessionId}__${fileName}`;
+
+  const toDoc = (sessionId: string, fileName: string, buffer: Buffer, contentType: string) => ({
+    sessionId,
+    fileName,
+    data: buffer.toString('base64'),
+    contentType,
+    createdAt: new Date(),
+    expiresAt: new Date(Date.now() + ttlMs),
+  });
 
   return {
     async put(sessionId, fileName, buffer, contentType) {
+      assertSafeSessionId(sessionId);
+      assertSafeFileName(fileName);
       try {
-        const bucket = await getBucket();
-        await bucket.file(objectPath(sessionId, fileName)).save(buffer, {
-          resumable: false,
-          contentType,
-          metadata: {
-            cacheControl: 'private, no-store, max-age=0',
-          },
-        });
+        const ref = (await collectionRef()).doc(docId(sessionId, fileName));
+        await ref.set(toDoc(sessionId, fileName, buffer, contentType));
       } catch (err) {
         throw wrapFirebaseBackendError('upload demo media', err);
       }
@@ -374,16 +381,15 @@ export function createFirebaseStorageDemoMediaBackend(deps?: {
     async get(sessionId, fileName) {
       if (!isDemoSessionToken(sessionId) || !isSafeFileName(fileName)) return null;
       try {
-        const bucket = await getBucket();
-        const file = bucket.file(objectPath(sessionId, fileName));
-        const [exists] = await file.exists();
-        if (!exists) return null;
-        const [buffer] = await file.download();
-        const [metadata] = await file.getMetadata().catch(() => [{}]);
+        const ref = (await collectionRef()).doc(docId(sessionId, fileName));
+        const snap = await ref.get();
+        if (!snap.exists) return null;
+        const data = snap.data() as { data?: unknown; contentType?: unknown } | undefined;
+        if (typeof data?.data !== 'string') return null;
         return {
-          buffer: buffer as Buffer,
+          buffer: Buffer.from(data.data, 'base64'),
           contentType:
-            (metadata && typeof metadata.contentType === 'string' && metadata.contentType) ||
+            (typeof data.contentType === 'string' && data.contentType) ||
             contentTypeForFileName(fileName),
         };
       } catch (err) {
@@ -392,9 +398,10 @@ export function createFirebaseStorageDemoMediaBackend(deps?: {
     },
     async delete(sessionId, fileName) {
       if (!isDemoSessionToken(sessionId)) return;
+      assertSafeFileName(fileName);
       try {
-        const bucket = await getBucket();
-        await bucket.file(objectPath(sessionId, fileName)).delete({ ignoreNotFound: true });
+        const ref = (await collectionRef()).doc(docId(sessionId, fileName));
+        await ref.delete();
       } catch (err) {
         throw wrapFirebaseBackendError('delete demo media', err);
       }
@@ -402,13 +409,11 @@ export function createFirebaseStorageDemoMediaBackend(deps?: {
     async deleteAll(sessionId) {
       if (!isDemoSessionToken(sessionId)) return;
       try {
-        const bucket = await getBucket();
-        const [files] = await bucket.getFiles({ prefix: `${DEMO_MEDIA_PREFIX}/${sessionId}/` });
-        await Promise.all(
-          (files as Array<{ delete: (options?: { ignoreNotFound?: boolean }) => Promise<unknown> }>).map(
-            (file) => file.delete({ ignoreNotFound: true })
-          )
-        );
+        const snap = await (await collectionRef())
+          .where('sessionId', '==', sessionId)
+          .get();
+        const docs = snap.docs as Array<{ ref: { delete: () => Promise<unknown> } }>;
+        await Promise.all(docs.map((doc) => doc.ref.delete()));
       } catch (err) {
         throw wrapFirebaseBackendError('clean up demo media', err);
       }
@@ -534,7 +539,7 @@ function parseTtlMs(): number {
 let defaultServicePromise: Promise<DemoSessionService> | null = null;
 
 /**
- * Vercel/serverless deployments use Firestore + Cloud Storage exclusively.
+ * Vercel/serverless deployments use Firestore exclusively (sessions and media).
  * Local development uses in-memory per-browser-session sandboxes (no shared JSON writes).
  * Override with DEMO_SESSION_BACKEND=memory|firestore.
  */
@@ -563,15 +568,9 @@ export async function getDemoSessionService(): Promise<DemoSessionService> {
           'Demo sessions require Firebase Admin credentials. Set FIREBASE_SERVICE_ACCOUNT_JSON (or FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY) in the server environment.'
         );
       }
-      const bucket = await getAdminStorageBucket().catch((err: unknown) => {
-        throw wrapFirebaseBackendError('initialize Firebase Storage access', err);
-      });
-      if (!bucket) {
-        throw new DemoSessionConfigurationError('Firebase Storage bucket is not configured.');
-      }
       return new DemoSessionService(
         createFirestoreDemoSessionBackend(),
-        createFirebaseStorageDemoMediaBackend(),
+        createFirestoreDemoMediaBackend(),
         { ttlMs }
       );
     }

@@ -9,9 +9,10 @@ var __export = (target, all) => {
 };
 
 // shared/types.ts
-var CURATED_PROMPTS, INTEREST_OPTIONS;
+var MAX_MEDIA_BYTES, CURATED_PROMPTS, INTEREST_OPTIONS;
 var init_types = __esm({
   "shared/types.ts"() {
+    MAX_MEDIA_BYTES = 680 * 1024;
     CURATED_PROMPTS = [
       "The way to my heart is...",
       "Something I could talk about forever...",
@@ -891,9 +892,6 @@ function usableValue(value) {
 function getFirebaseProjectId() {
   return usableValue(process.env.FIREBASE_PROJECT_ID) || usableValue(process.env.VITE_FIREBASE_PROJECT_ID) || usableValue(readFirebaseFileConfig()?.projectId);
 }
-function getFirebaseStorageBucketName() {
-  return usableValue(process.env.FIREBASE_STORAGE_BUCKET) || usableValue(process.env.VITE_FIREBASE_STORAGE_BUCKET) || usableValue(readFirebaseFileConfig()?.storageBucket);
-}
 function getFirestoreDatabaseId() {
   return usableValue(process.env.FIREBASE_FIRESTORE_DATABASE_ID) || usableValue(process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID) || usableValue(readFirebaseFileConfig()?.firestoreDatabaseId) || "(default)";
 }
@@ -943,8 +941,6 @@ async function getFirebaseAdminApp() {
     throw new Error("Firebase project configuration is missing or incomplete.");
   }
   const options = { projectId };
-  const bucket = getFirebaseStorageBucketName();
-  if (bucket) options.storageBucket = bucket;
   const serviceAccount = loadFirebaseServiceAccount();
   if (serviceAccount) {
     options.credential = cert(serviceAccount);
@@ -956,17 +952,6 @@ async function getAdminFirestore() {
   const { getFirestore } = await import("firebase-admin/firestore");
   const databaseId = getFirestoreDatabaseId();
   return databaseId && databaseId !== "(default)" ? getFirestore(app2, databaseId) : getFirestore(app2);
-}
-async function getAdminStorageBucket() {
-  const app2 = await getFirebaseAdminApp();
-  const bucketName = getFirebaseStorageBucketName();
-  if (!bucketName) {
-    throw new Error(
-      "Firebase Storage bucket is not configured. Set FIREBASE_STORAGE_BUCKET (or VITE_FIREBASE_STORAGE_BUCKET) on the server."
-    );
-  }
-  const { getStorage } = await import("firebase-admin/storage");
-  return getStorage(app2).bucket(bucketName);
 }
 var cachedFileConfig;
 var init_firebaseAdmin = __esm({
@@ -3028,7 +3013,7 @@ function wrapFirebaseBackendError(operation, err) {
     case "permission-denied":
     case 7:
       return new DemoSessionConfigurationError(
-        `Firebase denied access while trying to ${operation} (permission-denied). Grant the service account the "Cloud Datastore User" and "Storage Object Admin" roles, and make sure the Cloud Firestore API and Cloud Storage are enabled in Google Cloud IAM.`
+        `Firebase denied access while trying to ${operation} (permission-denied). Grant the service account the "Cloud Datastore User" role and make sure the Cloud Firestore API is enabled in Google Cloud IAM.`
       );
     case "not-found":
     case 5:
@@ -3253,24 +3238,26 @@ function createFirestoreDemoSessionBackend(deps) {
     }
   };
 }
-function createFirebaseStorageDemoMediaBackend(deps) {
-  const getBucket = deps?.getBucket ?? getAdminStorageBucket;
-  const objectPath = (sessionId, fileName) => {
-    assertSafeSessionId(sessionId);
-    assertSafeFileName(fileName);
-    return `${DEMO_MEDIA_PREFIX}/${sessionId}/${fileName}`;
-  };
+function createFirestoreDemoMediaBackend(deps) {
+  const getDb = deps?.getDb ?? getAdminFirestore;
+  const ttlMs = deps?.ttlMs ?? parseTtlMs();
+  const collectionRef = async () => (await getDb()).collection(DEMO_MEDIA_COLLECTION);
+  const docId = (sessionId, fileName) => `${sessionId}__${fileName}`;
+  const toDoc = (sessionId, fileName, buffer, contentType) => ({
+    sessionId,
+    fileName,
+    data: buffer.toString("base64"),
+    contentType,
+    createdAt: /* @__PURE__ */ new Date(),
+    expiresAt: new Date(Date.now() + ttlMs)
+  });
   return {
     async put(sessionId, fileName, buffer, contentType) {
+      assertSafeSessionId(sessionId);
+      assertSafeFileName(fileName);
       try {
-        const bucket = await getBucket();
-        await bucket.file(objectPath(sessionId, fileName)).save(buffer, {
-          resumable: false,
-          contentType,
-          metadata: {
-            cacheControl: "private, no-store, max-age=0"
-          }
-        });
+        const ref = (await collectionRef()).doc(docId(sessionId, fileName));
+        await ref.set(toDoc(sessionId, fileName, buffer, contentType));
       } catch (err) {
         throw wrapFirebaseBackendError("upload demo media", err);
       }
@@ -3278,15 +3265,14 @@ function createFirebaseStorageDemoMediaBackend(deps) {
     async get(sessionId, fileName) {
       if (!isDemoSessionToken(sessionId) || !isSafeFileName(fileName)) return null;
       try {
-        const bucket = await getBucket();
-        const file = bucket.file(objectPath(sessionId, fileName));
-        const [exists] = await file.exists();
-        if (!exists) return null;
-        const [buffer] = await file.download();
-        const [metadata] = await file.getMetadata().catch(() => [{}]);
+        const ref = (await collectionRef()).doc(docId(sessionId, fileName));
+        const snap = await ref.get();
+        if (!snap.exists) return null;
+        const data = snap.data();
+        if (typeof data?.data !== "string") return null;
         return {
-          buffer,
-          contentType: metadata && typeof metadata.contentType === "string" && metadata.contentType || contentTypeForFileName(fileName)
+          buffer: Buffer.from(data.data, "base64"),
+          contentType: typeof data.contentType === "string" && data.contentType || contentTypeForFileName(fileName)
         };
       } catch (err) {
         throw wrapFirebaseBackendError("read demo media", err);
@@ -3294,9 +3280,10 @@ function createFirebaseStorageDemoMediaBackend(deps) {
     },
     async delete(sessionId, fileName) {
       if (!isDemoSessionToken(sessionId)) return;
+      assertSafeFileName(fileName);
       try {
-        const bucket = await getBucket();
-        await bucket.file(objectPath(sessionId, fileName)).delete({ ignoreNotFound: true });
+        const ref = (await collectionRef()).doc(docId(sessionId, fileName));
+        await ref.delete();
       } catch (err) {
         throw wrapFirebaseBackendError("delete demo media", err);
       }
@@ -3304,13 +3291,9 @@ function createFirebaseStorageDemoMediaBackend(deps) {
     async deleteAll(sessionId) {
       if (!isDemoSessionToken(sessionId)) return;
       try {
-        const bucket = await getBucket();
-        const [files] = await bucket.getFiles({ prefix: `${DEMO_MEDIA_PREFIX}/${sessionId}/` });
-        await Promise.all(
-          files.map(
-            (file) => file.delete({ ignoreNotFound: true })
-          )
-        );
+        const snap = await (await collectionRef()).where("sessionId", "==", sessionId).get();
+        const docs = snap.docs;
+        await Promise.all(docs.map((doc) => doc.ref.delete()));
       } catch (err) {
         throw wrapFirebaseBackendError("clean up demo media", err);
       }
@@ -3343,15 +3326,9 @@ async function getDemoSessionService() {
           "Demo sessions require Firebase Admin credentials. Set FIREBASE_SERVICE_ACCOUNT_JSON (or FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY) in the server environment."
         );
       }
-      const bucket = await getAdminStorageBucket().catch((err) => {
-        throw wrapFirebaseBackendError("initialize Firebase Storage access", err);
-      });
-      if (!bucket) {
-        throw new DemoSessionConfigurationError("Firebase Storage bucket is not configured.");
-      }
       return new DemoSessionService(
         createFirestoreDemoSessionBackend(),
-        createFirebaseStorageDemoMediaBackend(),
+        createFirestoreDemoMediaBackend(),
         { ttlMs }
       );
     }
@@ -3363,7 +3340,7 @@ async function getDemoSessionService() {
   })();
   return defaultServicePromise;
 }
-var DEMO_SESSION_TOKEN_PREFIX, DEFAULT_DEMO_SESSION_TTL_MS, DEMO_TOKEN_PATTERN, DEMO_SESSION_COLLECTION, DEMO_MEDIA_PREFIX, DemoSessionConflictError, DemoSessionExpiredError, DemoSessionNotFoundError, DemoSessionConfigurationError, DemoSessionService, defaultServicePromise;
+var DEMO_SESSION_TOKEN_PREFIX, DEFAULT_DEMO_SESSION_TTL_MS, DEMO_TOKEN_PATTERN, DEMO_SESSION_COLLECTION, DEMO_MEDIA_COLLECTION, DemoSessionConflictError, DemoSessionExpiredError, DemoSessionNotFoundError, DemoSessionConfigurationError, DemoSessionService, defaultServicePromise;
 var init_demoSessions = __esm({
   "server/demoSessions.ts"() {
     init_domain();
@@ -3373,7 +3350,7 @@ var init_demoSessions = __esm({
     DEFAULT_DEMO_SESSION_TTL_MS = 24 * 60 * 60 * 1e3;
     DEMO_TOKEN_PATTERN = /^ds_[A-Za-z0-9_-]{32,64}$/;
     DEMO_SESSION_COLLECTION = "demoSessions";
-    DEMO_MEDIA_PREFIX = "demo-sessions";
+    DEMO_MEDIA_COLLECTION = "demoMedia";
     DemoSessionConflictError = class extends Error {
       constructor(message = "The demo session was updated in another tab. Please refresh and try again.") {
         super(message);
@@ -3562,30 +3539,31 @@ var init_globalStore = __esm({
 function isSafeMediaFileName(fileName) {
   return Boolean(fileName) && fileName === fileName.split("/").pop() && fileName === fileName.split("\\").pop() && !fileName.includes("..") && !fileName.includes("\0");
 }
-function isMemberMediaStorageActive() {
+function isMemberMediaRemoteActive() {
   const mode = (process.env.MEMBER_MEDIA_BACKEND || "").trim().toLowerCase();
   if (mode === "local" || mode === "memory") return false;
-  if (mode === "storage") return true;
+  if (mode === "firestore") return true;
   return isServerlessRuntime() && hasFirebaseAdminDataCredentials();
 }
 function createMemberMediaBackend(deps) {
-  const getBucket = deps?.getBucket ?? getAdminStorageBucket;
-  const objectPath = (kind, fileName) => {
+  const getDb = deps?.getDb ?? getAdminFirestore;
+  const collectionRef = async () => (await getDb()).collection(MEMBER_MEDIA_COLLECTION);
+  const docId = (kind, fileName) => {
     if (!isSafeMediaFileName(fileName)) {
       throw new DomainError("Invalid media file name.", 400);
     }
-    return `${MEMBER_MEDIA_PREFIX}/${kind}/${fileName}`;
+    return `${kind}__${fileName}`;
   };
   return {
     async put(kind, fileName, buffer, contentType) {
       try {
-        const bucket = await getBucket();
-        await bucket.file(objectPath(kind, fileName)).save(buffer, {
-          resumable: false,
+        const ref = (await collectionRef()).doc(docId(kind, fileName));
+        await ref.set({
+          kind,
+          fileName,
+          data: buffer.toString("base64"),
           contentType,
-          metadata: {
-            cacheControl: "private, no-store, max-age=0"
-          }
+          createdAt: /* @__PURE__ */ new Date()
         });
       } catch (err) {
         throw wrapFirebaseBackendError("upload member media", err);
@@ -3594,12 +3572,15 @@ function createMemberMediaBackend(deps) {
     async get(kind, fileName) {
       if (!isSafeMediaFileName(fileName)) return null;
       try {
-        const bucket = await getBucket();
-        const file = bucket.file(objectPath(kind, fileName));
-        const [exists] = await file.exists();
-        if (!exists) return null;
-        const [buffer] = await file.download();
-        return { buffer, contentType: contentTypeForFileName(fileName) };
+        const ref = (await collectionRef()).doc(docId(kind, fileName));
+        const snap = await ref.get();
+        if (!snap.exists) return null;
+        const data = snap.data();
+        if (typeof data?.data !== "string") return null;
+        return {
+          buffer: Buffer.from(data.data, "base64"),
+          contentType: typeof data.contentType === "string" && data.contentType || contentTypeForFileName(fileName)
+        };
       } catch (err) {
         throw wrapFirebaseBackendError("read member media", err);
       }
@@ -3607,8 +3588,8 @@ function createMemberMediaBackend(deps) {
     async delete(kind, fileName) {
       if (!isSafeMediaFileName(fileName)) return;
       try {
-        const bucket = await getBucket();
-        await bucket.file(objectPath(kind, fileName)).delete({ ignoreNotFound: true });
+        const ref = (await collectionRef()).doc(docId(kind, fileName));
+        await ref.delete();
       } catch (err) {
         throw wrapFirebaseBackendError("delete member media", err);
       }
@@ -3624,14 +3605,14 @@ async function getMemberMedia(kind, fileName) {
 async function deleteMemberMedia(kind, fileName) {
   await defaultBackend2.delete(kind, fileName);
 }
-var MEMBER_MEDIA_PREFIX, defaultBackend2;
+var MEMBER_MEDIA_COLLECTION, defaultBackend2;
 var init_memberMedia = __esm({
   "server/memberMedia.ts"() {
     init_firebaseAdmin();
     init_globalStore();
     init_demoSessions();
     init_domain();
-    MEMBER_MEDIA_PREFIX = "member-media";
+    MEMBER_MEDIA_COLLECTION = "memberMedia";
     defaultBackend2 = createMemberMediaBackend();
   }
 });
@@ -3973,7 +3954,7 @@ async function putRequestMedia(req, kind, fileName, buffer, contentType = conten
     await service.putMedia(auth.session.sessionId, fileName, buffer, contentType);
     return;
   }
-  if (isMemberMediaStorageActive()) {
+  if (isMemberMediaRemoteActive()) {
     await putMemberMedia(kind, fileName, buffer, contentType);
     return;
   }
@@ -3993,7 +3974,7 @@ async function readRequestMedia(req, kind, fileName) {
     const service = await getDemoSessionService();
     return service.getMedia(auth.session.sessionId, fileName);
   }
-  if (isMemberMediaStorageActive()) {
+  if (isMemberMediaRemoteActive()) {
     const fromStorage = await getMemberMedia(kind, fileName);
     if (fromStorage) return fromStorage;
   }
@@ -4012,7 +3993,7 @@ async function deleteRequestMedia(req, kind, fileName) {
     await service.deleteMedia(auth.session.sessionId, fileName);
     return;
   }
-  if (isMemberMediaStorageActive()) {
+  if (isMemberMediaRemoteActive()) {
     await deleteMemberMedia(kind, fileName);
   }
   const filePath = resolveConfined(mediaDirFor(kind), fileName);
@@ -4032,7 +4013,11 @@ function parseDataUrl(dataUrl, allowedMimes, maxBytes) {
   }
   const buffer = Buffer.from(match[2], "base64");
   if (buffer.length === 0 || buffer.length > maxBytes) {
-    throw new DomainError(`File size must be under ${Math.round(maxBytes / (1024 * 1024))} MB.`, 400);
+    const limitKb = Math.round(maxBytes / 1024);
+    throw new DomainError(
+      `File is too large (${Math.round(buffer.length / 1024)} KB). Uploads must stay under ${limitKb} KB \u2014 images are auto-compressed on upload, so try a shorter recording or a different photo.`,
+      400
+    );
   }
   return { buffer, mime };
 }
@@ -4674,7 +4659,7 @@ var init_app = __esm({
         const { buffer, mime } = parseDataUrl(
           dataUrl,
           ["image/jpeg", "image/png", "image/webp"],
-          3 * 1024 * 1024
+          MAX_MEDIA_BYTES
         );
         const fileName = `photo-${user.id}-${crypto4.randomUUID().slice(0, 8)}${extFromMime(mime)}`;
         await putRequestMedia(req, "photo", fileName, buffer, mime);
@@ -4741,7 +4726,7 @@ var init_app = __esm({
           res.sendFile(safePath);
           return;
         }
-        if (isMemberMediaStorageActive()) {
+        if (isMemberMediaRemoteActive()) {
           const asset = await getMemberMedia("audio", fileName);
           if (asset) {
             sendMediaAsset(res, asset);
@@ -4776,7 +4761,7 @@ var init_app = __esm({
         const { buffer, mime } = parseDataUrl(
           body.dataUrl,
           ["audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/mpeg"],
-          6 * 1024 * 1024
+          MAX_MEDIA_BYTES
         );
         const fileName = `voice-${user.id}-${crypto4.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
         await putRequestMedia(req, "audio", fileName, buffer, mime);
@@ -5358,7 +5343,7 @@ var init_app = __esm({
         const { buffer, mime } = parseDataUrl(
           body.dataUrl,
           ["audio/webm", "audio/ogg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/mpeg"],
-          6 * 1024 * 1024
+          MAX_MEDIA_BYTES
         );
         const fileName = `letter-${user.id}-${crypto4.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
         await putRequestMedia(req, "audio", fileName, buffer, mime);
@@ -5596,7 +5581,7 @@ var init_app = __esm({
           const { buffer, mime } = parseDataUrl(
             body.evidenceDataUrl,
             ["image/png", "image/jpeg", "image/webp"],
-            3 * 1024 * 1024
+            MAX_MEDIA_BYTES
           );
           const fileName = `ev-${crypto4.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
           await putRequestMedia(req, "evidence", fileName, buffer, mime);
