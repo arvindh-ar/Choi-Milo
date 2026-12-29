@@ -1107,8 +1107,12 @@ app.post('/api/auth/firebase', async (req, res) => {
     let decoded;
     try {
       decoded = await verifyFirebaseIdToken(body.idToken);
-    } catch {
-      throw new DomainError('Could not verify your Firebase session token. Please sign in again.', 401);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message.trim() : '';
+      throw new DomainError(
+        detail || 'Could not verify your Firebase session token. Please sign in again.',
+        401
+      );
     }
 
     const store = await loadSharedStore();

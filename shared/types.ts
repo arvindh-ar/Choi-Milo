@@ -25,8 +25,12 @@ export type SwipeActionType = 'like' | 'pass' | 'save';
 export const MAX_MEDIA_BYTES = 680 * 1024;
 /** Longest edge of an uploaded photo after client-side downscaling. */
 export const MAX_PHOTO_DIMENSION = 1280;
-/** Longest voice recording the UI allows (keeps opus clips well under MAX_MEDIA_BYTES). */
-export const MAX_AUDIO_SECONDS = 60;
+/**
+ * Longest voice recording the UI allows. Sarvam Saaras STT accepts at most
+ * 30 seconds per REST request, so recordings are capped there (at 24 kbps a
+ * 30 s clip is ~90 KB — also far under MAX_MEDIA_BYTES).
+ */
+export const MAX_AUDIO_SECONDS = 30;
 
 export interface VoiceMeasuredFeatures {
   durationSec: number;
