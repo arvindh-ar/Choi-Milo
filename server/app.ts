@@ -65,6 +65,11 @@ import {
   saveStore,
 } from './store.ts';
 import {
+  isGlobalStoreFirestoreActive,
+  loadGlobalStore,
+  saveGlobalStore,
+} from './globalStore.ts';
+import {
   DemoSessionConfigurationError,
   DemoSessionConflictError,
   DemoSessionExpiredError,
@@ -264,14 +269,31 @@ function getRequestStore(req: Request): StoreSchema {
   return auth.store;
 }
 
+/**
+ * Real-member store resolution: Firestore (shared across serverless instances)
+ * when active, otherwise the local JSON file store.
+ */
+async function loadSharedStore(): Promise<StoreSchema> {
+  if (isGlobalStoreFirestoreActive()) return loadGlobalStore();
+  return loadStore();
+}
+
+async function persistSharedStore(store: StoreSchema): Promise<void> {
+  if (isGlobalStoreFirestoreActive()) {
+    await saveGlobalStore(store);
+    return;
+  }
+  saveStore(store);
+}
+
 async function saveStoreForRequest(req: Request, store: StoreSchema): Promise<void> {
   const auth = getRequestAuth(req);
   if (!auth) {
-    saveStore(store);
+    await persistSharedStore(store);
     return;
   }
   if (auth.kind === 'member') {
-    saveStore(store);
+    await persistSharedStore(store);
     return;
   }
   const service = await getDemoSessionService();
@@ -450,7 +472,7 @@ async function resolveRequestAuthForToken(token: string): Promise<RequestAuthCon
 
   const userId = verifySession(token);
   if (!userId) return null;
-  const store = loadStore();
+  const store = await loadSharedStore();
   const user = store.users.find((u) => u.id === userId) ?? null;
   return user ? { kind: 'member', token, user, store } : null;
 }
@@ -855,13 +877,13 @@ app.post('/api/auth/email-otp/verify', async (req, res) => {
 
     emailOtpChallenges.delete(rawEmail);
 
-    const store = loadStore();
+    const store = await loadSharedStore();
     let user = store.users.find((u) => !u.isDemo && u.email.toLowerCase() === rawEmail);
     if (user) {
       user.emailVerified = true;
       user.authProviders = Array.from(new Set([...(user.authProviders ?? []), 'email-otp'])).slice(0, 6);
       user.updatedAt = nowIso();
-      saveStore(store);
+      await persistSharedStore(store);
       await deleteRawDemoSessionsIfPresent(req);
       const sessionToken = setSessionCookie(req, res, user.id);
       res.json({ user: sanitizeUserSelf(store, user), isNewUser: false, sessionToken });
@@ -920,7 +942,7 @@ app.post('/api/auth/email-otp/verify', async (req, res) => {
     };
 
     store.users.push(user);
-    saveStore(store);
+    await persistSharedStore(store);
     await deleteRawDemoSessionsIfPresent(req);
     const sessionToken = setSessionCookie(req, res, user.id);
     res.status(201).json({ user: sanitizeUserSelf(store, user), isNewUser: true, sessionToken });
@@ -968,7 +990,7 @@ app.post('/api/auth/signup', async (req, res) => {
       throw new DomainError('You must be 18 or older to join Choi Milo.', 400);
     }
 
-    const store = loadStore();
+    const store = await loadSharedStore();
     if (store.users.some((u) => u.email.toLowerCase() === email)) {
       throw new DomainError('An account with that email already exists.', 409);
     }
@@ -1009,7 +1031,7 @@ app.post('/api/auth/signup', async (req, res) => {
     };
 
     store.users.push(user);
-    saveStore(store);
+    await persistSharedStore(store);
     await deleteRawDemoSessionsIfPresent(req);
     const sessionToken = setSessionCookie(req, res, user.id);
     res.status(201).json({ user: sanitizeUserSelf(store, user), sessionToken });
@@ -1022,7 +1044,7 @@ app.post('/api/auth/login', async (req, res) => {
   try {
     const { email, password } = req.body as { email?: string; password?: string };
     const cleanEmail = (email ?? '').trim().toLowerCase();
-    const store = loadStore();
+    const store = await loadSharedStore();
     const user = store.users.find((u) => u.email.toLowerCase() === cleanEmail && !u.isDemo);
     if (!user || !user.passwordHash || !verifyPassword(password ?? '', user.passwordHash)) {
       throw new DomainError('Invalid email or password.', 401);
@@ -1072,7 +1094,7 @@ app.post('/api/auth/firebase', async (req, res) => {
       throw new DomainError('Could not verify your Firebase session token. Please sign in again.', 401);
     }
 
-    const store = loadStore();
+    const store = await loadSharedStore();
     const cleanEmail = (decoded.email ?? '').trim().toLowerCase();
     const cleanPhone = (decoded.phoneNumber ?? '').trim();
     const provider = decoded.signInProvider ?? 'firebase';
@@ -1100,7 +1122,7 @@ app.post('/api/auth/firebase', async (req, res) => {
       const providers = new Set([...(user.authProviders ?? []), provider]);
       user.authProviders = Array.from(providers).slice(0, 6);
       user.updatedAt = nowIso();
-      saveStore(store);
+      await persistSharedStore(store);
       await deleteRawDemoSessionsIfPresent(req);
       const sessionToken = setSessionCookie(req, res, user.id);
       res.json({ user: sanitizeUserSelf(store, user), isNewUser: false, sessionToken });
@@ -1175,7 +1197,7 @@ app.post('/api/auth/firebase', async (req, res) => {
     };
 
     store.users.push(user);
-    saveStore(store);
+    await persistSharedStore(store);
     await deleteRawDemoSessionsIfPresent(req);
     const sessionToken = setSessionCookie(req, res, user.id);
     res.status(201).json({ user: sanitizeUserSelf(store, user), isNewUser: true, sessionToken });
@@ -1201,7 +1223,7 @@ app.post('/api/me/verify-firebase', async (req, res) => {
     } catch {
       throw new DomainError('Could not verify your refreshed Firebase token.', 401);
     }
-    const store = loadStore();
+    const store = await loadSharedStore();
     const target = store.users.find((u) => u.id === user.id);
     if (!target) throw new DomainError('User not found.', 404);
     if (target.firebaseUid && target.firebaseUid !== decoded.uid) {
@@ -1220,7 +1242,7 @@ app.post('/api/me/verify-firebase', async (req, res) => {
       ).slice(0, 6);
     }
     target.updatedAt = nowIso();
-    saveStore(store);
+    await persistSharedStore(store);
     res.json({ user: sanitizeUserSelf(store, target) });
   } catch (err) {
     handleError(res, err);

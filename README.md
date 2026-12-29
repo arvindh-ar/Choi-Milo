@@ -43,6 +43,7 @@ Defined in `.env.example`:
 - Entering Demo Mode creates an opaque random demo token (`ds_<random>`) stored in an `HttpOnly`, `SameSite` browser-session cookie (no `Max-Age`/`Expires`, so it ends with the browser session) and returned as `sessionToken` for bearer/iframe-safe API calls.
 - On Vercel, demo state lives in Firestore at `demoSessions/{sessionToken}` with an optimistic `version`, `activePersonaId`, cloned `state`, and `expiresAt`. Uploaded demo audio/photos/evidence live in Cloud Storage under `demo-sessions/{sessionToken}/`.
 - The same browser session and its tabs share one sandbox; switching personas reuses the token and sandbox. A new browser/private window starts from the pristine deterministic seed. Logout deletes the Firestore demo session and its Storage media. Real-member accounts keep their existing persistent store and are never moved into demo sandboxes.
+- **Real-member accounts are also shared on Vercel**: with Firebase Admin credentials present, member data persists in Firestore at `choiGlobalStore/main` (seeded once with the demo population) instead of an instance-local `/tmp` file, so signups, logins, matches, and messages survive across serverless instances. Locally, real members still use `data/store.json`. Set `GLOBAL_STORE_BACKEND=memory` to force the legacy per-instance behaviour. Concurrent writes across instances are last-write-wins (whole-store save), which is acceptable for prototype scale.
 - One-time Firebase setup:
   1. Deploy `firestore.rules` (global default-deny already blocks all client access to `demoSessions/**`; Admin SDK bypasses rules).
   2. Enable a Firestore TTL policy on collection group `demoSessions`, field `expiresAt` (the API still rejects expired sessions immediately if TTL cleanup has not run yet).
@@ -61,6 +62,6 @@ npm test        # Run domain rule + demo-session isolation tests (node:test)
 ```
 
 ## Known prototype limitations
-- Local/legacy real-member persistence uses an atomic server-side JSON store (`data/store.json`) and local filesystem directories (`data/audio/`, `data/photos/`, `data/evidence/`); on Vercel serverless the global real-member store path (`/tmp`) is instance-local, so set up shared storage for real accounts before relying on them in production. Demo mode is fully shared via Firestore + Cloud Storage.
+- Local/legacy real-member persistence uses an atomic server-side JSON store (`data/store.json`) and local filesystem directories (`data/audio/`, `data/photos/`, `data/evidence/`); on Vercel serverless both demo sessions and real-member accounts persist in Firestore, while uploaded media goes to Cloud Storage. The shared member store saves the whole store per write (last-write-wins) and must stay under the 1 MiB Firestore document limit — fine for prototype scale.
 - Real-time message updates refresh on navigation/action rather than via WebSockets.
 - Sarvam AI live transcription requires setting `SARVAM_API_KEY` in the server environment.

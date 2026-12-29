@@ -179,7 +179,7 @@ function toMillis(value: unknown): number {
   return 0;
 }
 
-function jsonSafe<T>(value: T): T {
+export function jsonSafe<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 

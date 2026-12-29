@@ -2846,6 +2846,69 @@ function buildDemoSeedStore() {
     events: []
   };
 }
+function backfillLegacyStoreFields(loaded) {
+  const defaultsById = /* @__PURE__ */ new Map([
+    ["rec-aanya-intro", { vibeScores: { warmth: 92, humor: 68, pacing: 54, energy: 62 }, safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+    ["rec-aanya-qa1", { vibeScores: { warmth: 90, humor: 58, pacing: 48, energy: 55 }, safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+    ["rec-rohan-intro", { vibeScores: { warmth: 88, humor: 74, pacing: 50, energy: 64 }, detectedLanguage: "hi-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+    ["rec-rohan-qa1", { vibeScores: { warmth: 84, humor: 62, pacing: 54, energy: 60 }, safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+    ["rec-meera-intro", { vibeScores: { warmth: 94, humor: 66, pacing: 44, energy: 56 }, detectedLanguage: "ml-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+    ["rec-kabir-intro", { vibeScores: { warmth: 80, humor: 91, pacing: 72, energy: 82 }, detectedLanguage: "ta-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+    ["rec-tara-intro", { vibeScores: { warmth: 86, humor: 88, pacing: 74, energy: 85 }, detectedLanguage: "mr-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+    ["rec-dev-intro", { vibeScores: { warmth: 82, humor: 60, pacing: 38, energy: 48 }, detectedLanguage: "ta-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }]
+  ]);
+  for (const r of loaded.voiceRecordings) {
+    const d = defaultsById.get(r.id);
+    if (d) {
+      if (!r.vibeScores && d.vibeScores) r.vibeScores = d.vibeScores;
+      if (!r.safety && d.safety) r.safety = d.safety;
+      if (d.detectedLanguage && r.detectedLanguage === "en-IN") r.detectedLanguage = d.detectedLanguage;
+    }
+  }
+  const meeraMsg = loaded.messages.find((m) => m.id === "msg-seed-2");
+  if (meeraMsg && !meeraMsg.translatedText) {
+    meeraMsg.transcript = "Mazha varumbol njan eppozhum chaya undakkum \u2014 rainy evenings in Kochi feel incomplete without cardamom tea and an old book!";
+    meeraMsg.detectedLanguage = "ml-IN";
+    meeraMsg.translatedText = "Whenever it rains I always make tea \u2014 rainy evenings in Kochi feel incomplete without cardamom tea and an old book!";
+    meeraMsg.translatedLanguage = "English";
+    meeraMsg.isChemistryRound = true;
+    meeraMsg.chemistryPrompt = "Round 1 \xB7 Tell me the soundtrack of your favorite rainy evening.";
+    meeraMsg.safety = { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" };
+  }
+  if (!loaded.matches.some((m) => m.id === "m-seed-aanya-kabir")) {
+    loaded.matches.push({
+      id: "m-seed-aanya-kabir",
+      pairKey: "demo-aanya::demo-kabir",
+      userAId: "demo-aanya",
+      userBId: "demo-kabir",
+      originSources: ["gallery"],
+      questionExchange: {
+        questionFromB: "What album feels like a Sunday morning window with warm toast?",
+        conversationUnlocked: false
+      },
+      meetingInterest: { userAConsent: false, userBConsent: false, photosRevealed: false },
+      stage: "intro",
+      createdAt: "2026-12-27T08:30:00.000Z"
+    });
+  }
+  if (!loaded.reports.length) {
+    loaded.reports.push({
+      id: "rep-seed-1",
+      reporterId: "demo-tara",
+      reportedUserId: "demo-dev",
+      category: "other",
+      description: "Demo review item: testing the Club Steward evidence workflow. No misconduct occurred \u2014 automated patterns alone are never proof.",
+      messageIds: [],
+      evidenceNote: "Seeded example report so moderators can preview status & Red Card actions.",
+      hasAttachment: false,
+      status: "submitted",
+      patternFlagNote: "Demo record only \xB7 requires human evidence review.",
+      createdAt: "2026-12-26T15:00:00.000Z",
+      updatedAt: "2026-12-26T15:00:00.000Z"
+    });
+  }
+  return loaded;
+}
 function loadStore() {
   if (cachedStore) return cachedStore;
   ensureDirs();
@@ -2853,66 +2916,7 @@ function loadStore() {
     try {
       const raw = fs2.readFileSync(STORE_FILE, "utf8");
       const loaded = JSON.parse(raw);
-      const defaultsById = /* @__PURE__ */ new Map([
-        ["rec-aanya-intro", { vibeScores: { warmth: 92, humor: 68, pacing: 54, energy: 62 }, safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
-        ["rec-aanya-qa1", { vibeScores: { warmth: 90, humor: 58, pacing: 48, energy: 55 }, safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
-        ["rec-rohan-intro", { vibeScores: { warmth: 88, humor: 74, pacing: 50, energy: 64 }, detectedLanguage: "hi-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
-        ["rec-rohan-qa1", { vibeScores: { warmth: 84, humor: 62, pacing: 54, energy: 60 }, safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
-        ["rec-meera-intro", { vibeScores: { warmth: 94, humor: 66, pacing: 44, energy: 56 }, detectedLanguage: "ml-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
-        ["rec-kabir-intro", { vibeScores: { warmth: 80, humor: 91, pacing: 72, energy: 82 }, detectedLanguage: "hi-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
-        ["rec-tara-intro", { vibeScores: { warmth: 86, humor: 88, pacing: 74, energy: 85 }, detectedLanguage: "mr-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
-        ["rec-dev-intro", { vibeScores: { warmth: 82, humor: 60, pacing: 38, energy: 48 }, detectedLanguage: "ta-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }]
-      ]);
-      for (const r of loaded.voiceRecordings) {
-        const d = defaultsById.get(r.id);
-        if (d) {
-          if (!r.vibeScores && d.vibeScores) r.vibeScores = d.vibeScores;
-          if (!r.safety && d.safety) r.safety = d.safety;
-          if (d.detectedLanguage && r.detectedLanguage === "en-IN") r.detectedLanguage = d.detectedLanguage;
-        }
-      }
-      const meeraMsg = loaded.messages.find((m) => m.id === "msg-seed-2");
-      if (meeraMsg && !meeraMsg.translatedText) {
-        meeraMsg.transcript = "Mazha varumbol njan eppozhum chaya undakkum \u2014 rainy evenings in Kochi feel incomplete without cardamom tea and an old book!";
-        meeraMsg.detectedLanguage = "ml-IN";
-        meeraMsg.translatedText = "Whenever it rains I always make tea \u2014 rainy evenings in Kochi feel incomplete without cardamom tea and an old book!";
-        meeraMsg.translatedLanguage = "English";
-        meeraMsg.isChemistryRound = true;
-        meeraMsg.chemistryPrompt = "Round 1 \xB7 Tell me the soundtrack of your favorite rainy evening.";
-        meeraMsg.safety = { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" };
-      }
-      if (!loaded.matches.some((m) => m.id === "m-seed-aanya-kabir")) {
-        loaded.matches.push({
-          id: "m-seed-aanya-kabir",
-          pairKey: "demo-aanya::demo-kabir",
-          userAId: "demo-aanya",
-          userBId: "demo-kabir",
-          originSources: ["gallery"],
-          questionExchange: {
-            questionFromB: "What album feels like a Sunday morning window with warm toast?",
-            conversationUnlocked: false
-          },
-          meetingInterest: { userAConsent: false, userBConsent: false, photosRevealed: false },
-          stage: "intro",
-          createdAt: "2026-12-27T08:30:00.000Z"
-        });
-      }
-      if (!loaded.reports.length) {
-        loaded.reports.push({
-          id: "rep-seed-1",
-          reporterId: "demo-tara",
-          reportedUserId: "demo-dev",
-          category: "other",
-          description: "Demo review item: testing the Club Steward evidence workflow. No misconduct occurred \u2014 automated patterns alone are never proof.",
-          messageIds: [],
-          evidenceNote: "Seeded example report so moderators can preview status & Red Card actions.",
-          hasAttachment: false,
-          status: "submitted",
-          patternFlagNote: "Demo record only \xB7 requires human evidence review.",
-          createdAt: "2026-12-26T15:00:00.000Z",
-          updatedAt: "2026-12-26T15:00:00.000Z"
-        });
-      }
+      backfillLegacyStoreFields(loaded);
       cachedStore = loaded;
       return cachedStore;
     } catch {
@@ -3472,6 +3476,77 @@ var init_demoSessions = __esm({
   }
 });
 
+// server/globalStore.ts
+function isServerlessRuntime() {
+  return Boolean(
+    process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
+  );
+}
+function isGlobalStoreFirestoreActive() {
+  const mode = (process.env.GLOBAL_STORE_BACKEND || "").trim().toLowerCase();
+  if (mode === "memory" || mode === "json") return false;
+  if (mode === "firestore") return true;
+  return isServerlessRuntime() && hasFirebaseAdminDataCredentials();
+}
+function createGlobalStoreBackend(deps) {
+  const getDb = deps?.getDb ?? getAdminFirestore;
+  const seed = deps?.seed ?? createDemoSeedSnapshot;
+  const docRef = async () => {
+    const db = await getDb();
+    return db.collection(GLOBAL_STORE_COLLECTION).doc(GLOBAL_STORE_DOC_ID);
+  };
+  const toDoc = (store) => ({
+    state: jsonSafe(store),
+    schemaVersion: 1,
+    updatedAt: /* @__PURE__ */ new Date()
+  });
+  return {
+    async load() {
+      const ref = await docRef();
+      const snap = await ref.get();
+      if (!snap.exists) return null;
+      const data = snap.data();
+      if (!data?.state || typeof data.state !== "object") return null;
+      return backfillLegacyStoreFields(data.state);
+    },
+    /** Seed-once semantics: races between cold instances resolve to a single doc. */
+    async createIfMissing(store) {
+      const ref = await docRef();
+      try {
+        await ref.create(toDoc(store));
+      } catch (err) {
+        const code = err?.code;
+        if (code !== "already-exists" && code !== 6) throw err;
+      }
+    },
+    async save(store) {
+      const ref = await docRef();
+      await ref.set(toDoc(store));
+    }
+  };
+}
+async function loadGlobalStore() {
+  const existing = await defaultBackend.load();
+  if (existing) return existing;
+  const seeded = createDemoSeedSnapshot();
+  await defaultBackend.createIfMissing(seeded);
+  return seeded;
+}
+async function saveGlobalStore(store) {
+  await defaultBackend.save(store);
+}
+var GLOBAL_STORE_COLLECTION, GLOBAL_STORE_DOC_ID, defaultBackend;
+var init_globalStore = __esm({
+  "server/globalStore.ts"() {
+    init_firebaseAdmin();
+    init_store();
+    init_demoSessions();
+    GLOBAL_STORE_COLLECTION = "choiGlobalStore";
+    GLOBAL_STORE_DOC_ID = "main";
+    defaultBackend = createGlobalStoreBackend();
+  }
+});
+
 // server/app.ts
 var app_exports = {};
 __export(app_exports, {
@@ -3601,14 +3676,25 @@ function getRequestStore(req) {
   }
   return auth.store;
 }
+async function loadSharedStore() {
+  if (isGlobalStoreFirestoreActive()) return loadGlobalStore();
+  return loadStore();
+}
+async function persistSharedStore(store) {
+  if (isGlobalStoreFirestoreActive()) {
+    await saveGlobalStore(store);
+    return;
+  }
+  saveStore(store);
+}
 async function saveStoreForRequest(req, store) {
   const auth = getRequestAuth(req);
   if (!auth) {
-    saveStore(store);
+    await persistSharedStore(store);
     return;
   }
   if (auth.kind === "member") {
-    saveStore(store);
+    await persistSharedStore(store);
     return;
   }
   const service = await getDemoSessionService();
@@ -3759,7 +3845,7 @@ async function resolveRequestAuthForToken(token) {
   }
   const userId = verifySession(token);
   if (!userId) return null;
-  const store = loadStore();
+  const store = await loadSharedStore();
   const user = store.users.find((u) => u.id === userId) ?? null;
   return user ? { kind: "member", token, user, store } : null;
 }
@@ -3911,6 +3997,7 @@ var init_app = __esm({
     init_firebaseAuth();
     init_sarvam();
     init_store();
+    init_globalStore();
     init_demoSessions();
     SESSION_COOKIE = "choi_milo_session";
     SERVERLESS_RUNTIME = Boolean(
@@ -4113,13 +4200,13 @@ var init_app = __esm({
           throw new DomainError("That 6-digit OTP code is incorrect. Please check and try again.", 400);
         }
         emailOtpChallenges.delete(rawEmail);
-        const store = loadStore();
+        const store = await loadSharedStore();
         let user = store.users.find((u) => !u.isDemo && u.email.toLowerCase() === rawEmail);
         if (user) {
           user.emailVerified = true;
           user.authProviders = Array.from(/* @__PURE__ */ new Set([...user.authProviders ?? [], "email-otp"])).slice(0, 6);
           user.updatedAt = nowIso();
-          saveStore(store);
+          await persistSharedStore(store);
           await deleteRawDemoSessionsIfPresent(req);
           const sessionToken2 = setSessionCookie(req, res, user.id);
           res.json({ user: sanitizeUserSelf(store, user), isNewUser: false, sessionToken: sessionToken2 });
@@ -4174,7 +4261,7 @@ var init_app = __esm({
           updatedAt: nowIso()
         };
         store.users.push(user);
-        saveStore(store);
+        await persistSharedStore(store);
         await deleteRawDemoSessionsIfPresent(req);
         const sessionToken = setSessionCookie(req, res, user.id);
         res.status(201).json({ user: sanitizeUserSelf(store, user), isNewUser: true, sessionToken });
@@ -4196,7 +4283,7 @@ var init_app = __esm({
         if (!body.ageConfirmed18Plus || age < 18) {
           throw new DomainError("You must be 18 or older to join Choi Milo.", 400);
         }
-        const store = loadStore();
+        const store = await loadSharedStore();
         if (store.users.some((u) => u.email.toLowerCase() === email)) {
           throw new DomainError("An account with that email already exists.", 409);
         }
@@ -4235,7 +4322,7 @@ var init_app = __esm({
           updatedAt: nowIso()
         };
         store.users.push(user);
-        saveStore(store);
+        await persistSharedStore(store);
         await deleteRawDemoSessionsIfPresent(req);
         const sessionToken = setSessionCookie(req, res, user.id);
         res.status(201).json({ user: sanitizeUserSelf(store, user), sessionToken });
@@ -4247,7 +4334,7 @@ var init_app = __esm({
       try {
         const { email, password } = req.body;
         const cleanEmail = (email ?? "").trim().toLowerCase();
-        const store = loadStore();
+        const store = await loadSharedStore();
         const user = store.users.find((u) => u.email.toLowerCase() === cleanEmail && !u.isDemo);
         if (!user || !user.passwordHash || !verifyPassword(password ?? "", user.passwordHash)) {
           throw new DomainError("Invalid email or password.", 401);
@@ -4271,7 +4358,7 @@ var init_app = __esm({
         } catch {
           throw new DomainError("Could not verify your Firebase session token. Please sign in again.", 401);
         }
-        const store = loadStore();
+        const store = await loadSharedStore();
         const cleanEmail = (decoded.email ?? "").trim().toLowerCase();
         const cleanPhone = (decoded.phoneNumber ?? "").trim();
         const provider = decoded.signInProvider ?? "firebase";
@@ -4293,7 +4380,7 @@ var init_app = __esm({
           const providers = /* @__PURE__ */ new Set([...user.authProviders ?? [], provider]);
           user.authProviders = Array.from(providers).slice(0, 6);
           user.updatedAt = nowIso();
-          saveStore(store);
+          await persistSharedStore(store);
           await deleteRawDemoSessionsIfPresent(req);
           const sessionToken2 = setSessionCookie(req, res, user.id);
           res.json({ user: sanitizeUserSelf(store, user), isNewUser: false, sessionToken: sessionToken2 });
@@ -4356,7 +4443,7 @@ var init_app = __esm({
           updatedAt: nowIso()
         };
         store.users.push(user);
-        saveStore(store);
+        await persistSharedStore(store);
         await deleteRawDemoSessionsIfPresent(req);
         const sessionToken = setSessionCookie(req, res, user.id);
         res.status(201).json({ user: sanitizeUserSelf(store, user), isNewUser: true, sessionToken });
@@ -4381,7 +4468,7 @@ var init_app = __esm({
         } catch {
           throw new DomainError("Could not verify your refreshed Firebase token.", 401);
         }
-        const store = loadStore();
+        const store = await loadSharedStore();
         const target = store.users.find((u) => u.id === user.id);
         if (!target) throw new DomainError("User not found.", 404);
         if (target.firebaseUid && target.firebaseUid !== decoded.uid) {
@@ -4400,7 +4487,7 @@ var init_app = __esm({
           ).slice(0, 6);
         }
         target.updatedAt = nowIso();
-        saveStore(store);
+        await persistSharedStore(store);
         res.json({ user: sanitizeUserSelf(store, target) });
       } catch (err) {
         handleError(res, err);
