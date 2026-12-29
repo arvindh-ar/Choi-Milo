@@ -1006,6 +1006,77 @@ function buildDemoSeedStore(): StoreSchema {
 
 let cachedStore: StoreSchema | null = null;
 
+/**
+ * Non-destructively backfill new voice-first demo metadata into stores created by
+ * older builds. Shared by the local JSON store and the Firestore global store.
+ */
+export function backfillLegacyStoreFields(loaded: StoreSchema): StoreSchema {
+  const defaultsById = new Map<string, { vibeScores?: typeof loaded.voiceRecordings[number]['vibeScores']; safety?: typeof loaded.voiceRecordings[number]['safety']; transcript?: string; detectedLanguage?: string }>([
+    ['rec-aanya-intro', { vibeScores: { warmth: 92, humor: 68, pacing: 54, energy: 62 }, safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+    ['rec-aanya-qa1', { vibeScores: { warmth: 90, humor: 58, pacing: 48, energy: 55 }, safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+    ['rec-rohan-intro', { vibeScores: { warmth: 88, humor: 74, pacing: 50, energy: 64 }, detectedLanguage: 'hi-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+    ['rec-rohan-qa1', { vibeScores: { warmth: 84, humor: 62, pacing: 54, energy: 60 }, safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+    ['rec-meera-intro', { vibeScores: { warmth: 94, humor: 66, pacing: 44, energy: 56 }, detectedLanguage: 'ml-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+    ['rec-kabir-intro', { vibeScores: { warmth: 80, humor: 91, pacing: 72, energy: 82 }, detectedLanguage: 'ta-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+    ['rec-tara-intro', { vibeScores: { warmth: 86, humor: 88, pacing: 74, energy: 85 }, detectedLanguage: 'mr-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+    ['rec-dev-intro', { vibeScores: { warmth: 82, humor: 60, pacing: 38, energy: 48 }, detectedLanguage: 'ta-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
+  ]);
+  for (const r of loaded.voiceRecordings) {
+    const d = defaultsById.get(r.id);
+    if (d) {
+      if (!r.vibeScores && d.vibeScores) r.vibeScores = d.vibeScores;
+      if (!r.safety && d.safety) r.safety = d.safety;
+      if (d.detectedLanguage && r.detectedLanguage === 'en-IN') r.detectedLanguage = d.detectedLanguage;
+    }
+  }
+  const meeraMsg = loaded.messages.find((m) => m.id === 'msg-seed-2');
+  if (meeraMsg && !meeraMsg.translatedText) {
+    meeraMsg.transcript =
+      'Mazha varumbol njan eppozhum chaya undakkum — rainy evenings in Kochi feel incomplete without cardamom tea and an old book!';
+    meeraMsg.detectedLanguage = 'ml-IN';
+    meeraMsg.translatedText =
+      'Whenever it rains I always make tea — rainy evenings in Kochi feel incomplete without cardamom tea and an old book!';
+    meeraMsg.translatedLanguage = 'English';
+    meeraMsg.isChemistryRound = true;
+    meeraMsg.chemistryPrompt = 'Round 1 · Tell me the soundtrack of your favorite rainy evening.';
+    meeraMsg.safety = { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' };
+  }
+  if (!loaded.matches.some((m) => m.id === 'm-seed-aanya-kabir')) {
+    loaded.matches.push({
+      id: 'm-seed-aanya-kabir',
+      pairKey: 'demo-aanya::demo-kabir',
+      userAId: 'demo-aanya',
+      userBId: 'demo-kabir',
+      originSources: ['gallery'],
+      questionExchange: {
+        questionFromB: 'What album feels like a Sunday morning window with warm toast?',
+        conversationUnlocked: false,
+      },
+      meetingInterest: { userAConsent: false, userBConsent: false, photosRevealed: false },
+      stage: 'intro',
+      createdAt: '2026-12-27T08:30:00.000Z',
+    });
+  }
+  if (!loaded.reports.length) {
+    loaded.reports.push({
+      id: 'rep-seed-1',
+      reporterId: 'demo-tara',
+      reportedUserId: 'demo-dev',
+      category: 'other',
+      description:
+        'Demo review item: testing the Club Steward evidence workflow. No misconduct occurred — automated patterns alone are never proof.',
+      messageIds: [],
+      evidenceNote: 'Seeded example report so moderators can preview status & Red Card actions.',
+      hasAttachment: false,
+      status: 'submitted',
+      patternFlagNote: 'Demo record only · requires human evidence review.',
+      createdAt: '2026-12-26T15:00:00.000Z',
+      updatedAt: '2026-12-26T15:00:00.000Z',
+    });
+  }
+  return loaded;
+}
+
 export function loadStore(): StoreSchema {
   if (cachedStore) return cachedStore;
   ensureDirs();
@@ -1013,70 +1084,7 @@ export function loadStore(): StoreSchema {
     try {
       const raw = fs.readFileSync(STORE_FILE, 'utf8');
       const loaded = JSON.parse(raw) as StoreSchema;
-      // Non-destructively backfill new voice-first demo metadata on existing store.json files
-      const defaultsById = new Map<string, { vibeScores?: typeof loaded.voiceRecordings[number]['vibeScores']; safety?: typeof loaded.voiceRecordings[number]['safety']; transcript?: string; detectedLanguage?: string }>([
-        ['rec-aanya-intro', { vibeScores: { warmth: 92, humor: 68, pacing: 54, energy: 62 }, safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
-        ['rec-aanya-qa1', { vibeScores: { warmth: 90, humor: 58, pacing: 48, energy: 55 }, safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
-        ['rec-rohan-intro', { vibeScores: { warmth: 88, humor: 74, pacing: 50, energy: 64 }, detectedLanguage: 'hi-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
-        ['rec-rohan-qa1', { vibeScores: { warmth: 84, humor: 62, pacing: 54, energy: 60 }, safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
-        ['rec-meera-intro', { vibeScores: { warmth: 94, humor: 66, pacing: 44, energy: 56 }, detectedLanguage: 'ml-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
-        ['rec-kabir-intro', { vibeScores: { warmth: 80, humor: 91, pacing: 72, energy: 82 }, detectedLanguage: 'hi-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
-        ['rec-tara-intro', { vibeScores: { warmth: 86, humor: 88, pacing: 74, energy: 85 }, detectedLanguage: 'mr-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
-        ['rec-dev-intro', { vibeScores: { warmth: 82, humor: 60, pacing: 38, energy: 48 }, detectedLanguage: 'ta-IN', safety: { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' } }],
-      ]);
-      for (const r of loaded.voiceRecordings) {
-        const d = defaultsById.get(r.id);
-        if (d) {
-          if (!r.vibeScores && d.vibeScores) r.vibeScores = d.vibeScores;
-          if (!r.safety && d.safety) r.safety = d.safety;
-          if (d.detectedLanguage && r.detectedLanguage === 'en-IN') r.detectedLanguage = d.detectedLanguage;
-        }
-      }
-      const meeraMsg = loaded.messages.find((m) => m.id === 'msg-seed-2');
-      if (meeraMsg && !meeraMsg.translatedText) {
-        meeraMsg.transcript =
-          'Mazha varumbol njan eppozhum chaya undakkum — rainy evenings in Kochi feel incomplete without cardamom tea and an old book!';
-        meeraMsg.detectedLanguage = 'ml-IN';
-        meeraMsg.translatedText =
-          'Whenever it rains I always make tea — rainy evenings in Kochi feel incomplete without cardamom tea and an old book!';
-        meeraMsg.translatedLanguage = 'English';
-        meeraMsg.isChemistryRound = true;
-        meeraMsg.chemistryPrompt = 'Round 1 · Tell me the soundtrack of your favorite rainy evening.';
-        meeraMsg.safety = { status: 'demo', clarity: 'clear', prismChecked: true, label: 'Demo · Verified clear' };
-      }
-      if (!loaded.matches.some((m) => m.id === 'm-seed-aanya-kabir')) {
-        loaded.matches.push({
-          id: 'm-seed-aanya-kabir',
-          pairKey: 'demo-aanya::demo-kabir',
-          userAId: 'demo-aanya',
-          userBId: 'demo-kabir',
-          originSources: ['gallery'],
-          questionExchange: {
-            questionFromB: 'What album feels like a Sunday morning window with warm toast?',
-            conversationUnlocked: false,
-          },
-          meetingInterest: { userAConsent: false, userBConsent: false, photosRevealed: false },
-          stage: 'intro',
-          createdAt: '2026-12-27T08:30:00.000Z',
-        });
-      }
-      if (!loaded.reports.length) {
-        loaded.reports.push({
-          id: 'rep-seed-1',
-          reporterId: 'demo-tara',
-          reportedUserId: 'demo-dev',
-          category: 'other',
-          description:
-            'Demo review item: testing the Club Steward evidence workflow. No misconduct occurred — automated patterns alone are never proof.',
-          messageIds: [],
-          evidenceNote: 'Seeded example report so moderators can preview status & Red Card actions.',
-          hasAttachment: false,
-          status: 'submitted',
-          patternFlagNote: 'Demo record only · requires human evidence review.',
-          createdAt: '2026-12-26T15:00:00.000Z',
-          updatedAt: '2026-12-26T15:00:00.000Z',
-        });
-      }
+      backfillLegacyStoreFields(loaded);
       cachedStore = loaded;
       return cachedStore;
     } catch {
