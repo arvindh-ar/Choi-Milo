@@ -3019,7 +3019,7 @@ var init_store = __esm({
 import crypto3 from "node:crypto";
 import path3 from "node:path";
 function wrapFirebaseBackendError(operation, err) {
-  if (err instanceof DemoSessionConflictError || err instanceof DemoSessionExpiredError || err instanceof DemoSessionNotFoundError || err instanceof DemoSessionConfigurationError) {
+  if (err instanceof DomainError || err instanceof DemoSessionConflictError || err instanceof DemoSessionExpiredError || err instanceof DemoSessionNotFoundError || err instanceof DemoSessionConfigurationError) {
     return err;
   }
   const candidate = err;
@@ -3028,7 +3028,7 @@ function wrapFirebaseBackendError(operation, err) {
     case "permission-denied":
     case 7:
       return new DemoSessionConfigurationError(
-        `Firebase denied access while trying to ${operation} (permission-denied). Grant the service account the "Cloud Datastore User" role and make sure the Cloud Firestore API is enabled in Google Cloud IAM.`
+        `Firebase denied access while trying to ${operation} (permission-denied). Grant the service account the "Cloud Datastore User" and "Storage Object Admin" roles, and make sure the Cloud Firestore API and Cloud Storage are enabled in Google Cloud IAM.`
       );
     case "not-found":
     case 5:
@@ -3366,6 +3366,7 @@ async function getDemoSessionService() {
 var DEMO_SESSION_TOKEN_PREFIX, DEFAULT_DEMO_SESSION_TTL_MS, DEMO_TOKEN_PATTERN, DEMO_SESSION_COLLECTION, DEMO_MEDIA_PREFIX, DemoSessionConflictError, DemoSessionExpiredError, DemoSessionNotFoundError, DemoSessionConfigurationError, DemoSessionService, defaultServicePromise;
 var init_demoSessions = __esm({
   "server/demoSessions.ts"() {
+    init_domain();
     init_firebaseAdmin();
     init_store();
     DEMO_SESSION_TOKEN_PREFIX = "ds_";
@@ -3502,26 +3503,36 @@ function createGlobalStoreBackend(deps) {
   });
   return {
     async load() {
-      const ref = await docRef();
-      const snap = await ref.get();
-      if (!snap.exists) return null;
-      const data = snap.data();
-      if (!data?.state || typeof data.state !== "object") return null;
-      return backfillLegacyStoreFields(data.state);
+      try {
+        const ref = await docRef();
+        const snap = await ref.get();
+        if (!snap.exists) return null;
+        const data = snap.data();
+        if (!data?.state || typeof data.state !== "object") return null;
+        return backfillLegacyStoreFields(data.state);
+      } catch (err) {
+        throw wrapFirebaseBackendError("load the member store", err);
+      }
     },
     /** Seed-once semantics: races between cold instances resolve to a single doc. */
     async createIfMissing(store) {
-      const ref = await docRef();
       try {
+        const ref = await docRef();
         await ref.create(toDoc(store));
       } catch (err) {
         const code = err?.code;
-        if (code !== "already-exists" && code !== 6) throw err;
+        if (code !== "already-exists" && code !== 6) {
+          throw wrapFirebaseBackendError("create the member store", err);
+        }
       }
     },
     async save(store) {
-      const ref = await docRef();
-      await ref.set(toDoc(store));
+      try {
+        const ref = await docRef();
+        await ref.set(toDoc(store));
+      } catch (err) {
+        throw wrapFirebaseBackendError("save the member store", err);
+      }
     }
   };
 }
@@ -3544,6 +3555,84 @@ var init_globalStore = __esm({
     GLOBAL_STORE_COLLECTION = "choiGlobalStore";
     GLOBAL_STORE_DOC_ID = "main";
     defaultBackend = createGlobalStoreBackend();
+  }
+});
+
+// server/memberMedia.ts
+function isSafeMediaFileName(fileName) {
+  return Boolean(fileName) && fileName === fileName.split("/").pop() && fileName === fileName.split("\\").pop() && !fileName.includes("..") && !fileName.includes("\0");
+}
+function isMemberMediaStorageActive() {
+  const mode = (process.env.MEMBER_MEDIA_BACKEND || "").trim().toLowerCase();
+  if (mode === "local" || mode === "memory") return false;
+  if (mode === "storage") return true;
+  return isServerlessRuntime() && hasFirebaseAdminDataCredentials();
+}
+function createMemberMediaBackend(deps) {
+  const getBucket = deps?.getBucket ?? getAdminStorageBucket;
+  const objectPath = (kind, fileName) => {
+    if (!isSafeMediaFileName(fileName)) {
+      throw new DomainError("Invalid media file name.", 400);
+    }
+    return `${MEMBER_MEDIA_PREFIX}/${kind}/${fileName}`;
+  };
+  return {
+    async put(kind, fileName, buffer, contentType) {
+      try {
+        const bucket = await getBucket();
+        await bucket.file(objectPath(kind, fileName)).save(buffer, {
+          resumable: false,
+          contentType,
+          metadata: {
+            cacheControl: "private, no-store, max-age=0"
+          }
+        });
+      } catch (err) {
+        throw wrapFirebaseBackendError("upload member media", err);
+      }
+    },
+    async get(kind, fileName) {
+      if (!isSafeMediaFileName(fileName)) return null;
+      try {
+        const bucket = await getBucket();
+        const file = bucket.file(objectPath(kind, fileName));
+        const [exists] = await file.exists();
+        if (!exists) return null;
+        const [buffer] = await file.download();
+        return { buffer, contentType: contentTypeForFileName(fileName) };
+      } catch (err) {
+        throw wrapFirebaseBackendError("read member media", err);
+      }
+    },
+    async delete(kind, fileName) {
+      if (!isSafeMediaFileName(fileName)) return;
+      try {
+        const bucket = await getBucket();
+        await bucket.file(objectPath(kind, fileName)).delete({ ignoreNotFound: true });
+      } catch (err) {
+        throw wrapFirebaseBackendError("delete member media", err);
+      }
+    }
+  };
+}
+async function putMemberMedia(kind, fileName, buffer, contentType) {
+  await defaultBackend2.put(kind, fileName, buffer, contentType);
+}
+async function getMemberMedia(kind, fileName) {
+  return defaultBackend2.get(kind, fileName);
+}
+async function deleteMemberMedia(kind, fileName) {
+  await defaultBackend2.delete(kind, fileName);
+}
+var MEMBER_MEDIA_PREFIX, defaultBackend2;
+var init_memberMedia = __esm({
+  "server/memberMedia.ts"() {
+    init_firebaseAdmin();
+    init_globalStore();
+    init_demoSessions();
+    init_domain();
+    MEMBER_MEDIA_PREFIX = "member-media";
+    defaultBackend2 = createMemberMediaBackend();
   }
 });
 
@@ -3576,12 +3665,16 @@ function hashPassword(password) {
   return `${salt}:${hash}`;
 }
 function verifyPassword(password, stored) {
-  const [salt, expectedHex] = stored.split(":");
-  if (!salt || !expectedHex) return false;
-  const derived = crypto4.scryptSync(password, salt, 64);
-  const expected = Buffer.from(expectedHex, "hex");
-  if (derived.length !== expected.length) return false;
-  return crypto4.timingSafeEqual(derived, expected);
+  try {
+    const [salt, expectedHex] = stored.split(":");
+    if (!salt || !expectedHex) return false;
+    const derived = crypto4.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHex, "hex");
+    if (derived.length !== expected.length) return false;
+    return crypto4.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
 }
 function signSession(userId) {
   const secret = requireRealSessionSecret();
@@ -3880,6 +3973,11 @@ async function putRequestMedia(req, kind, fileName, buffer, contentType = conten
     await service.putMedia(auth.session.sessionId, fileName, buffer, contentType);
     return;
   }
+  if (isMemberMediaStorageActive()) {
+    await putMemberMedia(kind, fileName, buffer, contentType);
+    return;
+  }
+  ensureDirs();
   const dest = resolveConfined(mediaDirFor(kind), fileName);
   if (!dest) throw new DomainError("Invalid media destination.", 400);
   fs3.writeFileSync(dest, buffer);
@@ -3895,6 +3993,10 @@ async function readRequestMedia(req, kind, fileName) {
     const service = await getDemoSessionService();
     return service.getMedia(auth.session.sessionId, fileName);
   }
+  if (isMemberMediaStorageActive()) {
+    const fromStorage = await getMemberMedia(kind, fileName);
+    if (fromStorage) return fromStorage;
+  }
   const filePath = resolveConfined(mediaDirFor(kind), fileName);
   if (!filePath || !fs3.existsSync(filePath)) return null;
   return {
@@ -3909,6 +4011,9 @@ async function deleteRequestMedia(req, kind, fileName) {
     const service = await getDemoSessionService();
     await service.deleteMedia(auth.session.sessionId, fileName);
     return;
+  }
+  if (isMemberMediaStorageActive()) {
+    await deleteMemberMedia(kind, fileName);
   }
   const filePath = resolveConfined(mediaDirFor(kind), fileName);
   if (filePath && fs3.existsSync(filePath)) fs3.unlinkSync(filePath);
@@ -3999,6 +4104,7 @@ var init_app = __esm({
     init_store();
     init_globalStore();
     init_demoSessions();
+    init_memberMedia();
     SESSION_COOKIE = "choi_milo_session";
     SERVERLESS_RUNTIME = Boolean(
       process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
@@ -4201,7 +4307,7 @@ var init_app = __esm({
         }
         emailOtpChallenges.delete(rawEmail);
         const store = await loadSharedStore();
-        let user = store.users.find((u) => !u.isDemo && u.email.toLowerCase() === rawEmail);
+        let user = store.users.find((u) => !u.isDemo && (u.email ?? "").toLowerCase() === rawEmail);
         if (user) {
           user.emailVerified = true;
           user.authProviders = Array.from(/* @__PURE__ */ new Set([...user.authProviders ?? [], "email-otp"])).slice(0, 6);
@@ -4284,7 +4390,7 @@ var init_app = __esm({
           throw new DomainError("You must be 18 or older to join Choi Milo.", 400);
         }
         const store = await loadSharedStore();
-        if (store.users.some((u) => u.email.toLowerCase() === email)) {
+        if (store.users.some((u) => (u.email ?? "").toLowerCase() === email)) {
           throw new DomainError("An account with that email already exists.", 409);
         }
         const user = {
@@ -4335,7 +4441,7 @@ var init_app = __esm({
         const { email, password } = req.body;
         const cleanEmail = (email ?? "").trim().toLowerCase();
         const store = await loadSharedStore();
-        const user = store.users.find((u) => u.email.toLowerCase() === cleanEmail && !u.isDemo);
+        const user = store.users.find((u) => (u.email ?? "").toLowerCase() === cleanEmail && !u.isDemo);
         if (!user || !user.passwordHash || !verifyPassword(password ?? "", user.passwordHash)) {
           throw new DomainError("Invalid email or password.", 401);
         }
@@ -4363,7 +4469,7 @@ var init_app = __esm({
         const cleanPhone = (decoded.phoneNumber ?? "").trim();
         const provider = decoded.signInProvider ?? "firebase";
         let user = store.users.find(
-          (u) => !u.isDemo && (u.firebaseUid === decoded.uid || cleanEmail && u.email.toLowerCase() === cleanEmail || cleanPhone && u.phoneNumber === cleanPhone)
+          (u) => !u.isDemo && (u.firebaseUid === decoded.uid || cleanEmail && (u.email ?? "").toLowerCase() === cleanEmail || cleanPhone && u.phoneNumber === cleanPhone)
         );
         if (user) {
           user.firebaseUid = decoded.uid;
@@ -4631,11 +4737,18 @@ var init_app = __esm({
           return;
         }
         const safePath = resolveConfined(AUDIO_DIR, fileName);
-        if (!safePath || !fs3.existsSync(safePath)) {
-          res.status(404).json({ error: "Audio recording not found." });
+        if (safePath && fs3.existsSync(safePath)) {
+          res.sendFile(safePath);
           return;
         }
-        res.sendFile(safePath);
+        if (isMemberMediaStorageActive()) {
+          const asset = await getMemberMedia("audio", fileName);
+          if (asset) {
+            sendMediaAsset(res, asset);
+            return;
+          }
+        }
+        res.status(404).json({ error: "Audio recording not found." });
       } catch (err) {
         handleError(res, err);
       }

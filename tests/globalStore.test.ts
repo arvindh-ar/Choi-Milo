@@ -6,6 +6,7 @@ import {
   isServerlessRuntime,
 } from '../server/globalStore.ts';
 import { createDemoSeedSnapshot } from '../server/store.ts';
+import { DemoSessionConfigurationError } from '../server/demoSessions.ts';
 
 function makeStubDb() {
   const docs = new Map<string, Record<string, unknown>>();
@@ -94,5 +95,28 @@ describe('Firestore-backed global member store', () => {
     docs.set('choiGlobalStore/main', { state: 'not-an-object' });
     const backend = createGlobalStoreBackend({ getDb: async () => db });
     assert.equal(await backend.load(), null);
+  });
+
+  it('maps Firestore NOT_FOUND to an actionable configuration error', async () => {
+    const notFound = Object.assign(new Error('5 NOT_FOUND'), { code: 5 });
+    const { db } = makeStubDb();
+    const backend = createGlobalStoreBackend({
+      getDb: async () => ({
+        collection: () => ({
+          doc: () => ({
+            async get() {
+              throw notFound;
+            },
+          }),
+        }),
+      }),
+    });
+    await assert.rejects(
+      () => backend.load(),
+      (err: unknown) =>
+        err instanceof DemoSessionConfigurationError &&
+        /load the member store/.test(err.message) &&
+        /database was not found/.test(err.message)
+    );
   });
 });

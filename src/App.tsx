@@ -267,6 +267,7 @@ export default function App() {
         }}
         onToggleTheme={() => setDarkMode((d) => !d)}
         onAuthenticated={handleAuthenticated}
+        onNotice={showNotice}
       />
     );
   }

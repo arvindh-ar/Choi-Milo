@@ -69,6 +69,7 @@ interface OnboardingViewProps {
   onClearResetCode?: () => void;
   onToggleTheme: () => void;
   onAuthenticated: (user: SelfUser) => void;
+  onNotice?: (msg: string, tone?: 'info' | 'error' | 'success') => void;
 }
 
 export function OnboardingView({
@@ -81,6 +82,7 @@ export function OnboardingView({
   onClearResetCode,
   onToggleTheme,
   onAuthenticated,
+  onNotice,
 }: OnboardingViewProps) {
   const [mode, setMode] = useState<AuthMode>(initialResetOobCode ? 'reset' : 'login');
   const [loginMethod, setLoginMethod] = useState<LoginMethod>('password');
@@ -152,6 +154,23 @@ export function OnboardingView({
     setInfoMsg(null);
   };
 
+  /**
+   * The private photo is optional and must never block signup: on failure the
+   * account is still created and the user can add the photo later from Profile.
+   */
+  const uploadOnboardingPhotoSafely = async () => {
+    if (!privatePhotoDataUrl) return;
+    try {
+      await api.uploadPrivatePhoto(privatePhotoDataUrl, 'Private onboarding photograph');
+    } catch (err) {
+      console.warn('[onboarding] private photo upload failed', err);
+      onNotice?.(
+        'Account ready — but the private photo could not be saved. You can add it later from Profile.',
+        'error'
+      );
+    }
+  };
+
   const completeFirebaseBackendLogin = async (
     fbMode: 'login' | 'signup',
     extraProfile?: Record<string, unknown>
@@ -165,7 +184,7 @@ export function OnboardingView({
       ...(extraProfile || {}),
     });
     if (privatePhotoDataUrl) {
-      await api.uploadPrivatePhoto(privatePhotoDataUrl, 'Private onboarding photograph').catch(() => undefined);
+      await uploadOnboardingPhotoSafely();
     }
     syncUserAuthRecord(current, extraProfile?.displayName as string | undefined).catch(() => undefined);
     onAuthenticated(res.user);
@@ -404,9 +423,7 @@ export function OnboardingView({
     try {
       if (signupMethod === 'email-otp' && otpVerifiedUser) {
         const res = await api.updateProfile(profilePayload);
-        if (privatePhotoDataUrl) {
-          await api.uploadPrivatePhoto(privatePhotoDataUrl, 'Private onboarding photograph').catch(() => undefined);
-        }
+        await uploadOnboardingPhotoSafely();
         onAuthenticated(res.user);
       } else {
         const res = await api.signup({
@@ -414,9 +431,7 @@ export function OnboardingView({
           password,
           ...profilePayload,
         });
-        if (privatePhotoDataUrl) {
-          await api.uploadPrivatePhoto(privatePhotoDataUrl, 'Private onboarding photograph').catch(() => undefined);
-        }
+        await uploadOnboardingPhotoSafely();
         onAuthenticated(res.user);
       }
     } catch (err) {

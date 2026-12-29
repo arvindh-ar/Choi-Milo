@@ -1,7 +1,7 @@
 import type { StoreSchema } from '../shared/types.ts';
 import { getAdminFirestore, hasFirebaseAdminDataCredentials } from './firebaseAdmin.ts';
 import { backfillLegacyStoreFields, createDemoSeedSnapshot } from './store.ts';
-import { jsonSafe } from './demoSessions.ts';
+import { jsonSafe, wrapFirebaseBackendError } from './demoSessions.ts';
 
 const GLOBAL_STORE_COLLECTION = 'choiGlobalStore';
 const GLOBAL_STORE_DOC_ID = 'main';
@@ -49,26 +49,36 @@ export function createGlobalStoreBackend(deps?: GlobalStoreBackendDeps) {
 
   return {
     async load(): Promise<StoreSchema | null> {
-      const ref = await docRef();
-      const snap = await ref.get();
-      if (!snap.exists) return null;
-      const data = snap.data() as { state?: StoreSchema } | undefined;
-      if (!data?.state || typeof data.state !== 'object') return null;
-      return backfillLegacyStoreFields(data.state as StoreSchema);
+      try {
+        const ref = await docRef();
+        const snap = await ref.get();
+        if (!snap.exists) return null;
+        const data = snap.data() as { state?: StoreSchema } | undefined;
+        if (!data?.state || typeof data.state !== 'object') return null;
+        return backfillLegacyStoreFields(data.state as StoreSchema);
+      } catch (err) {
+        throw wrapFirebaseBackendError('load the member store', err);
+      }
     },
     /** Seed-once semantics: races between cold instances resolve to a single doc. */
     async createIfMissing(store: StoreSchema): Promise<void> {
-      const ref = await docRef();
       try {
+        const ref = await docRef();
         await ref.create(toDoc(store));
       } catch (err) {
         const code = (err as { code?: unknown })?.code;
-        if (code !== 'already-exists' && code !== 6) throw err;
+        if (code !== 'already-exists' && code !== 6) {
+          throw wrapFirebaseBackendError('create the member store', err);
+        }
       }
     },
     async save(store: StoreSchema): Promise<void> {
-      const ref = await docRef();
-      await ref.set(toDoc(store));
+      try {
+        const ref = await docRef();
+        await ref.set(toDoc(store));
+      } catch (err) {
+        throw wrapFirebaseBackendError('save the member store', err);
+      }
     },
   };
 }
