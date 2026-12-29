@@ -1,9 +1,9 @@
-import { getAdminStorageBucket, hasFirebaseAdminDataCredentials } from './firebaseAdmin.ts';
+import { getAdminFirestore, hasFirebaseAdminDataCredentials } from './firebaseAdmin.ts';
 import { isServerlessRuntime } from './globalStore.ts';
 import { contentTypeForFileName, wrapFirebaseBackendError } from './demoSessions.ts';
 import { DomainError } from './domain.ts';
 
-const MEMBER_MEDIA_PREFIX = 'member-media';
+const MEMBER_MEDIA_COLLECTION = 'memberMedia';
 
 export type MemberMediaKind = 'audio' | 'photo' | 'evidence';
 
@@ -20,28 +20,35 @@ export function isSafeMediaFileName(fileName: string): boolean {
 /**
  * Real-member uploaded media (photos, voice audio, moderation evidence) needs shared
  * storage on serverless, where the local filesystem is instance-local and ephemeral.
- * Like the demo sandbox, uploads are proxied through the API; clients never touch
- * Cloud Storage directly. Local/non-serverless dev keeps using the data/ directories.
+ * Media is stored in Firestore — one document per file under `memberMedia/`, base64
+ * encoded, well within Firestore's 1 MiB document cap thanks to client-side
+ * compression (see MAX_MEDIA_BYTES in shared/types.ts). Like the demo sandbox,
+ * uploads are proxied through the API; clients never touch Firebase directly.
+ * Local/non-serverless dev keeps using the data/ directories.
  */
-export function isMemberMediaStorageActive(): boolean {
+export function isMemberMediaRemoteActive(): boolean {
   const mode = (process.env.MEMBER_MEDIA_BACKEND || '').trim().toLowerCase();
   if (mode === 'local' || mode === 'memory') return false;
-  if (mode === 'storage') return true;
+  if (mode === 'firestore') return true;
   return isServerlessRuntime() && hasFirebaseAdminDataCredentials();
 }
 
+/** Back-compat alias for the previous name. */
+export const isMemberMediaStorageActive = isMemberMediaRemoteActive;
+
 export interface MemberMediaBackendDeps {
-  getBucket?: () => Promise<any>;
+  getDb?: () => Promise<any>;
 }
 
 export function createMemberMediaBackend(deps?: MemberMediaBackendDeps) {
-  const getBucket = deps?.getBucket ?? getAdminStorageBucket;
+  const getDb = deps?.getDb ?? getAdminFirestore;
 
-  const objectPath = (kind: MemberMediaKind, fileName: string) => {
+  const collectionRef = async () => (await getDb()).collection(MEMBER_MEDIA_COLLECTION);
+  const docId = (kind: MemberMediaKind, fileName: string) => {
     if (!isSafeMediaFileName(fileName)) {
       throw new DomainError('Invalid media file name.', 400);
     }
-    return `${MEMBER_MEDIA_PREFIX}/${kind}/${fileName}`;
+    return `${kind}__${fileName}`;
   };
 
   return {
@@ -52,13 +59,13 @@ export function createMemberMediaBackend(deps?: MemberMediaBackendDeps) {
       contentType: string
     ): Promise<void> {
       try {
-        const bucket = await getBucket();
-        await bucket.file(objectPath(kind, fileName)).save(buffer, {
-          resumable: false,
+        const ref = (await collectionRef()).doc(docId(kind, fileName));
+        await ref.set({
+          kind,
+          fileName,
+          data: buffer.toString('base64'),
           contentType,
-          metadata: {
-            cacheControl: 'private, no-store, max-age=0',
-          },
+          createdAt: new Date(),
         });
       } catch (err) {
         throw wrapFirebaseBackendError('upload member media', err);
@@ -71,12 +78,17 @@ export function createMemberMediaBackend(deps?: MemberMediaBackendDeps) {
     ): Promise<{ buffer: Buffer; contentType: string } | null> {
       if (!isSafeMediaFileName(fileName)) return null;
       try {
-        const bucket = await getBucket();
-        const file = bucket.file(objectPath(kind, fileName));
-        const [exists] = await file.exists();
-        if (!exists) return null;
-        const [buffer] = await file.download();
-        return { buffer: buffer as Buffer, contentType: contentTypeForFileName(fileName) };
+        const ref = (await collectionRef()).doc(docId(kind, fileName));
+        const snap = await ref.get();
+        if (!snap.exists) return null;
+        const data = snap.data() as { data?: unknown; contentType?: unknown } | undefined;
+        if (typeof data?.data !== 'string') return null;
+        return {
+          buffer: Buffer.from(data.data, 'base64'),
+          contentType:
+            (typeof data.contentType === 'string' && data.contentType) ||
+            contentTypeForFileName(fileName),
+        };
       } catch (err) {
         throw wrapFirebaseBackendError('read member media', err);
       }
@@ -85,8 +97,8 @@ export function createMemberMediaBackend(deps?: MemberMediaBackendDeps) {
     async delete(kind: MemberMediaKind, fileName: string): Promise<void> {
       if (!isSafeMediaFileName(fileName)) return;
       try {
-        const bucket = await getBucket();
-        await bucket.file(objectPath(kind, fileName)).delete({ ignoreNotFound: true });
+        const ref = (await collectionRef()).doc(docId(kind, fileName));
+        await ref.delete();
       } catch (err) {
         throw wrapFirebaseBackendError('delete member media', err);
       }

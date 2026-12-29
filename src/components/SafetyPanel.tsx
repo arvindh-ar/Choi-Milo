@@ -18,7 +18,7 @@ import {
   submitReportFs,
   subscribeToMyReportsFs,
 } from '../lib/firestoreService.ts';
-import { blobToDataUrl } from '../lib/audio.ts';
+import { compressImageToDataUrl, MEDIA_LIMIT_HINT } from '../lib/mediaCompress.ts';
 import { NightFloralFooter, OutlineHeart, RedCardIllustration } from './Illustrations.tsx';
 
 interface SafetyPanelProps {
@@ -93,12 +93,12 @@ export function SafetyPanel({ user, demoPersonas, onSwitchDemo, onNotice }: Safe
   const handleEvidenceFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      onNotice('Screenshot attachment must be under 3 MB.', 'error');
-      return;
+    try {
+      const url = await compressImageToDataUrl(file);
+      setEvidenceDataUrl(url);
+    } catch {
+      onNotice('Could not read the selected image.', 'error');
     }
-    const url = await blobToDataUrl(file);
-    setEvidenceDataUrl(url);
   };
 
   const handleSubmitReport = async (e: React.FormEvent) => {
@@ -309,7 +309,7 @@ export function SafetyPanel({ user, demoPersonas, onSwitchDemo, onNotice }: Safe
           <div className="stationery-inset flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
             <div className="text-xs">
               <p className="font-medium">Screenshot attachment (optional)</p>
-              <p className="text-[var(--text-muted)]">PNG/JPEG/WebP up to 3 MB, visible only to moderators.</p>
+              <p className="text-[var(--text-muted)]">{MEDIA_LIMIT_HINT.photo} Visible only to moderators.</p>
             </div>
             <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-strong)] px-3.5 py-1.5 text-xs font-medium">
               <Upload className="h-3.5 w-3.5" />

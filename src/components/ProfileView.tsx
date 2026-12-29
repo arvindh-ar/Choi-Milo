@@ -20,7 +20,7 @@ import {
   syncProfileAnswerMetadata,
   syncPublicProfile,
 } from '../lib/firestoreService.ts';
-import { blobToDataUrl } from '../lib/audio.ts';
+import { compressImageToDataUrl, MEDIA_LIMIT_HINT } from '../lib/mediaCompress.ts';
 import { VintageAvatar } from './Illustrations.tsx';
 
 const AVATAR_OPTIONS: AvatarId[] = ['kitty', 'bunny', 'black-cat', 'planet', 'bow', 'silhouette'];
@@ -130,12 +130,8 @@ export function ProfileView({
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      onNotice('Image must be under 3 MB.', 'error');
-      return;
-    }
     try {
-      const dataUrl = await blobToDataUrl(file);
+      const dataUrl = await compressImageToDataUrl(file);
       const res = await api.uploadPrivatePhoto(dataUrl, file.name);
       onUserChange(res.user);
       if (isFirestoreActive(res.user)) {
@@ -291,6 +287,7 @@ export function ProfileView({
               <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
                 Only visible to you and a match after both people independently choose “I’d like to meet you.”
               </p>
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)]">{MEDIA_LIMIT_HINT.photo}</p>
               <label className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-strong)] px-3.5 py-1.5 text-xs font-medium hover:bg-[var(--bg-surface-muted)]">
                 <Upload className="h-3.5 w-3.5" />
                 <span>{user.hasPrivatePhoto ? 'Replace photo' : 'Upload photo'}</span>

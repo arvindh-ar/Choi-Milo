@@ -16,7 +16,7 @@ import type {
   VoiceMeasuredFeatures,
   VoiceTag,
 } from '../shared/types.ts';
-import { INTEREST_OPTIONS } from '../shared/types.ts';
+import { INTEREST_OPTIONS, MAX_MEDIA_BYTES } from '../shared/types.ts';
 import { measureWavBuffer } from './audioSynth.ts';
 import {
   DomainError,
@@ -83,7 +83,7 @@ import {
 import {
   deleteMemberMedia,
   getMemberMedia,
-  isMemberMediaStorageActive,
+  isMemberMediaRemoteActive,
   putMemberMedia,
 } from './memberMedia.ts';
 
@@ -563,7 +563,7 @@ async function putRequestMedia(
     await service.putMedia(auth.session.sessionId, fileName, buffer, contentType);
     return;
   }
-  if (isMemberMediaStorageActive()) {
+  if (isMemberMediaRemoteActive()) {
     await putMemberMedia(kind, fileName, buffer, contentType);
     return;
   }
@@ -590,7 +590,7 @@ async function readRequestMedia(
     const service = await getDemoSessionService();
     return service.getMedia(auth.session.sessionId, fileName);
   }
-  if (isMemberMediaStorageActive()) {
+  if (isMemberMediaRemoteActive()) {
     const fromStorage = await getMemberMedia(kind, fileName);
     if (fromStorage) return fromStorage;
     // Fall through to the legacy local copy for media uploaded before the
@@ -612,7 +612,7 @@ async function deleteRequestMedia(req: Request, kind: MediaKind, fileName: strin
     await service.deleteMedia(auth.session.sessionId, fileName);
     return;
   }
-  if (isMemberMediaStorageActive()) {
+  if (isMemberMediaRemoteActive()) {
     await deleteMemberMedia(kind, fileName);
   }
   // Also clean up any legacy local copy.
@@ -638,7 +638,11 @@ function parseDataUrl(dataUrl: string, allowedMimes: string[], maxBytes: number)
   }
   const buffer = Buffer.from(match[2], 'base64');
   if (buffer.length === 0 || buffer.length > maxBytes) {
-    throw new DomainError(`File size must be under ${Math.round(maxBytes / (1024 * 1024))} MB.`, 400);
+    const limitKb = Math.round(maxBytes / 1024);
+    throw new DomainError(
+      `File is too large (${Math.round(buffer.length / 1024)} KB). Uploads must stay under ${limitKb} KB — images are auto-compressed on upload, so try a shorter recording or a different photo.`,
+      400
+    );
   }
   return { buffer, mime };
 }
@@ -1379,7 +1383,7 @@ app.post('/api/me/photo', async (req, res) => {
     const { buffer, mime } = parseDataUrl(
       dataUrl,
       ['image/jpeg', 'image/png', 'image/webp'],
-      3 * 1024 * 1024
+      MAX_MEDIA_BYTES
     );
 
     const fileName = `photo-${user.id}-${crypto.randomUUID().slice(0, 8)}${extFromMime(mime)}`;
@@ -1453,7 +1457,7 @@ app.get('/api/audio/:fileName', async (req, res) => {
       res.sendFile(safePath);
       return;
     }
-    if (isMemberMediaStorageActive()) {
+    if (isMemberMediaRemoteActive()) {
       const asset = await getMemberMedia('audio', fileName);
       if (asset) {
         sendMediaAsset(res, asset);
@@ -1502,7 +1506,7 @@ app.post('/api/voice/recordings', async (req, res) => {
     const { buffer, mime } = parseDataUrl(
       body.dataUrl,
       ['audio/webm', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/mpeg'],
-      6 * 1024 * 1024
+      MAX_MEDIA_BYTES
     );
 
     const fileName = `voice-${user.id}-${crypto.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
@@ -2248,7 +2252,7 @@ app.post('/api/voice/letters', async (req, res) => {
     const { buffer, mime } = parseDataUrl(
       body.dataUrl,
       ['audio/webm', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/mpeg'],
-      6 * 1024 * 1024
+      MAX_MEDIA_BYTES
     );
 
     const fileName = `letter-${user.id}-${crypto.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
@@ -2519,7 +2523,7 @@ app.post('/api/reports', async (req, res) => {
       const { buffer, mime } = parseDataUrl(
         body.evidenceDataUrl,
         ['image/png', 'image/jpeg', 'image/webp'],
-        3 * 1024 * 1024
+        MAX_MEDIA_BYTES
       );
       const fileName = `ev-${crypto.randomUUID().slice(0, 10)}${extFromMime(mime)}`;
       await putRequestMedia(req, 'evidence', fileName, buffer, mime);

@@ -10,6 +10,7 @@ import {
   syncVoiceClipMetadata,
 } from '../lib/firestoreService.ts';
 import { blobToDataUrl, formatDuration, measureAudioBlob } from '../lib/audio.ts';
+import { MAX_AUDIO_SECONDS, MAX_MEDIA_BYTES } from '../../shared/types.ts';
 import { AudioPlayer } from './AudioPlayer.tsx';
 import { VoiceSafetyBadge, VoiceVibeBars } from './VoiceMeta.tsx';
 import { BotanicalCorner } from './Illustrations.tsx';
@@ -25,7 +26,7 @@ interface VoiceStudioViewProps {
 }
 
 const MIN_SECONDS = 10;
-const MAX_SECONDS = 60;
+const MAX_SECONDS = MAX_AUDIO_SECONDS;
 
 export function VoiceStudioView({
   user,
@@ -147,7 +148,7 @@ export function VoiceStudioView({
         : MediaRecorder.isTypeSupported('audio/webm')
           ? 'audio/webm'
           : '';
-      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 24_000 }) : new MediaRecorder(stream);
       chunksRef.current = [];
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
@@ -316,7 +317,7 @@ export function VoiceStudioView({
         : MediaRecorder.isTypeSupported('audio/webm')
           ? 'audio/webm'
           : '';
-      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 24_000 }) : new MediaRecorder(stream);
       spokenChunksRef.current = [];
       rec.ondataavailable = (ev) => {
         if (ev.data.size > 0) spokenChunksRef.current.push(ev.data);
@@ -430,7 +431,7 @@ export function VoiceStudioView({
           <h1 className="font-serif text-3xl font-medium sm:text-4xl">Your Voice Identity</h1>
           <p className="mt-1 max-w-xl text-xs sm:text-sm text-[var(--text-secondary)]">
             <Headphones className="mr-1.5 inline h-3.5 w-3.5 text-[#A96B63]" />
-            Let’s hear you out! Record a 10–60 second intro or answer a few thoughtful prompts.
+            Let’s hear you! Record a 10–{MAX_AUDIO_SECONDS}-second intro or answer a few thoughtful prompts. Audio is compressed automatically (up to {Math.round(MAX_MEDIA_BYTES / 1024)} KB).
           </p>
         </div>
         <div className="shrink-0 text-xs text-[var(--text-muted)]">

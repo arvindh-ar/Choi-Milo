@@ -16,6 +16,18 @@ export type RelationshipIntention =
 export type DiscoverySource = 'letters' | 'gallery';
 export type SwipeActionType = 'like' | 'pass' | 'save';
 
+// ---- Upload limits ----
+// Uploaded media is stored as base64 in its own Firestore document. Firestore caps
+// documents at 1 MiB, and base64 inflates bytes by ~33%, so raw uploads must stay
+// under ~680 KB. The client auto-compresses images and records low-bitrate audio
+// so real uploads land far below this ceiling.
+/** Raw byte cap for any single uploaded photo or audio clip. */
+export const MAX_MEDIA_BYTES = 680 * 1024;
+/** Longest edge of an uploaded photo after client-side downscaling. */
+export const MAX_PHOTO_DIMENSION = 1280;
+/** Longest voice recording the UI allows (keeps opus clips well under MAX_MEDIA_BYTES). */
+export const MAX_AUDIO_SECONDS = 60;
+
 export interface VoiceMeasuredFeatures {
   durationSec: number;
   rmsLevel: number; // 0..1 normalized energy

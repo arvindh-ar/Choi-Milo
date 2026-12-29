@@ -41,14 +41,6 @@ export function getFirebaseProjectId(): string | null {
   );
 }
 
-export function getFirebaseStorageBucketName(): string | null {
-  return (
-    usableValue(process.env.FIREBASE_STORAGE_BUCKET) ||
-    usableValue(process.env.VITE_FIREBASE_STORAGE_BUCKET) ||
-    usableValue(readFirebaseFileConfig()?.storageBucket)
-  );
-}
-
 export function getFirestoreDatabaseId(): string {
   return (
     usableValue(process.env.FIREBASE_FIRESTORE_DATABASE_ID) ||
@@ -120,8 +112,6 @@ export async function getFirebaseAdminApp() {
   }
 
   const options: Record<string, unknown> = { projectId };
-  const bucket = getFirebaseStorageBucketName();
-  if (bucket) options.storageBucket = bucket;
 
   const serviceAccount = loadFirebaseServiceAccount();
   if (serviceAccount) {
@@ -138,16 +128,4 @@ export async function getAdminFirestore() {
   return databaseId && databaseId !== '(default)'
     ? getFirestore(app, databaseId)
     : getFirestore(app);
-}
-
-export async function getAdminStorageBucket() {
-  const app = await getFirebaseAdminApp();
-  const bucketName = getFirebaseStorageBucketName();
-  if (!bucketName) {
-    throw new Error(
-      'Firebase Storage bucket is not configured. Set FIREBASE_STORAGE_BUCKET (or VITE_FIREBASE_STORAGE_BUCKET) on the server.'
-    );
-  }
-  const { getStorage } = await import('firebase-admin/storage');
-  return getStorage(app).bucket(bucketName);
 }

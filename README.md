@@ -27,9 +27,9 @@ This workspace started from a fresh React 19 + Vite + Express starter template (
 Defined in `.env.example`:
 - `SARVAM_API_KEY` *(optional)*: Server-side key for Sarvam AI speech-to-text & language detection. Never exposed to the browser.
 - `SESSION_SECRET` *(required on Vercel/serverless)*: Stable secret for signing real-member session cookies. Locally it falls back to a random per-boot secret; on serverless deployments real-member sign-in returns a configuration error if it is unset (demo mode still works).
-- `FIREBASE_SERVICE_ACCOUNT_JSON` **or** `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY` *(required on Vercel for demo sessions)*: Firebase Admin service-account credentials. Admin SDK uses Firestore (`demoSessions/{sessionToken}`) and Cloud Storage (`demo-sessions/{sessionToken}/...`) for shared serverless demo state and uploaded media. `FIREBASE_PROJECT_ID`, `FIREBASE_STORAGE_BUCKET`, and `FIREBASE_FIRESTORE_DATABASE_ID` default to the matching `VITE_FIREBASE_*` values when unset.
+- `FIREBASE_SERVICE_ACCOUNT_JSON` **or** `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY` *(required on Vercel for demo sessions, member accounts, and media)*: Firebase Admin service-account credentials. Admin SDK uses Firestore exclusively (`demoSessions/{sessionToken}`, `demoMedia/*`, `memberMedia/*`, `choiGlobalStore/main`) — no Cloud Storage bucket or billing account needed. `FIREBASE_PROJECT_ID` and `FIREBASE_FIRESTORE_DATABASE_ID` default to the matching `VITE_FIREBASE_*` values when unset.
 - `DEMO_SESSION_TTL_MS` *(optional)*: Demo session expiry, default `86400000` (24 hours), refreshed on each demo write. Expired sessions are rejected immediately server-side and cleaned up.
-- `DEMO_SESSION_BACKEND` *(optional)*: `auto` (default: Firestore + Storage on Vercel, in-memory per-process locally), `memory`, or `firestore`.
+- `DEMO_SESSION_BACKEND` *(optional)*: `auto` (default: Firestore on Vercel, in-memory per-process locally), `memory`, or `firestore`.
 
 ## Demo mode instructions
 1. On the welcome screen, click **Enter Demo Mode**.
@@ -41,14 +41,15 @@ Defined in `.env.example`:
 
 ## Per-browser-session demo sandboxes (Vercel-compatible)
 - Entering Demo Mode creates an opaque random demo token (`ds_<random>`) stored in an `HttpOnly`, `SameSite` browser-session cookie (no `Max-Age`/`Expires`, so it ends with the browser session) and returned as `sessionToken` for bearer/iframe-safe API calls.
-- On Vercel, demo state lives in Firestore at `demoSessions/{sessionToken}` with an optimistic `version`, `activePersonaId`, cloned `state`, and `expiresAt`. Uploaded demo audio/photos/evidence live in Cloud Storage under `demo-sessions/{sessionToken}/`.
-- The same browser session and its tabs share one sandbox; switching personas reuses the token and sandbox. A new browser/private window starts from the pristine deterministic seed. Logout deletes the Firestore demo session and its Storage media. Real-member accounts keep their existing persistent store and are never moved into demo sandboxes.
+- On Vercel, demo state lives in Firestore at `demoSessions/{sessionToken}` with an optimistic `version`, `activePersonaId`, cloned `state`, and `expiresAt`. Uploaded demo audio/photos/evidence live in the Firestore `demoMedia` collection (one document per file, carrying `expiresAt` for TTL cleanup).
+- The same browser session and its tabs share one sandbox; switching personas reuses the token and sandbox. A new browser/private window starts from the pristine deterministic seed. Logout deletes the Firestore demo session and its media documents. Real-member accounts keep their existing persistent store and are never moved into demo sandboxes.
 - **Real-member accounts are also shared on Vercel**: with Firebase Admin credentials present, member data persists in Firestore at `choiGlobalStore/main` (seeded once with the demo population) instead of an instance-local `/tmp` file, so signups, logins, matches, and messages survive across serverless instances. Locally, real members still use `data/store.json`. Set `GLOBAL_STORE_BACKEND=memory` to force the legacy per-instance behaviour. Concurrent writes across instances are last-write-wins (whole-store save), which is acceptable for prototype scale.
-- **Real-member uploads are shared on Vercel too**: private photos, voice audio, and moderation evidence are stored in Cloud Storage under `member-media/{kind}/{fileName}` (proxied through the API with the same consent gates as before). Locally they stay in `data/photos/`, `data/audio/`, `data/evidence/`. Member media is **never auto-deleted** — the optional Cloud Storage lifecycle rule should only target the `demo-sessions/` prefix.
-- One-time Firebase setup:
-  1. Deploy `firestore.rules` (global default-deny already blocks all client access to `demoSessions/**`; Admin SDK bypasses rules).
-  2. Enable a Firestore TTL policy on collection group `demoSessions`, field `expiresAt` (the API still rejects expired sessions immediately if TTL cleanup has not run yet).
-  3. Keep the Cloud Storage bucket private. Optionally add an Object Lifecycle rule deleting objects under prefix `demo-sessions/` older than 2 days as a safety net (see `storage.rules` for default-deny client rules). Never add a lifecycle rule for `member-media/` — real member uploads are permanent data.
+- **Real-member uploads are shared on Vercel too**: private photos, voice audio, and moderation evidence are stored in the Firestore `memberMedia` collection (one base64 document per file, proxied through the API with the same consent gates as before). Locally they stay in `data/photos/`, `data/audio/`, `data/evidence/`. Member media is **never auto-deleted** — only demo media carries `expiresAt` for TTL cleanup.
+- **Upload limits** (Firestore documents cap at 1 MiB, media is base64-encoded): uploads must stay under `MAX_MEDIA_BYTES` (~680 KB, see `shared/types.ts`). The client auto-compresses photos to ≤1280px JPEG and records voice at a low bitrate (≤60s ≈ 200 KB), so normal uploads fit easily; the UI shows these limits next to every upload control.
+- One-time Firebase setup (Firestore only — no Storage, no Blaze billing):
+  1. Deploy `firestore.rules` (global default-deny already blocks all client access to `demoSessions/**`, `demoMedia/**`, `memberMedia/**`, and `choiGlobalStore/**`; the Admin SDK bypasses rules).
+  2. Enable a Firestore TTL policy on collection group `demoSessions`, field `expiresAt` (optionally a second one on `demoMedia`, field `expiresAt`, as a cleanup safety net — the API already deletes demo media when a session is removed).
+  3. Grant the service account the **Cloud Datastore User** role only.
   4. Set `SESSION_SECRET` and the Firebase Admin credentials in Vercel environment variables, then redeploy. Demo session creation fails clearly with HTTP 503 if Admin credentials are missing.
 - Locally (`npm run dev`), demo sessions use an isolated in-memory backend by default so `data/store.json` is never touched by demo traffic; real-member local accounts still persist in `data/store.json`.
 
@@ -63,6 +64,6 @@ npm test        # Run domain rule + demo-session isolation tests (node:test)
 ```
 
 ## Known prototype limitations
-- Local/legacy real-member persistence uses an atomic server-side JSON store (`data/store.json`) and local filesystem directories (`data/audio/`, `data/photos/`, `data/evidence/`); on Vercel serverless both demo sessions and real-member accounts persist in Firestore, while uploaded media goes to Cloud Storage. The shared member store saves the whole store per write (last-write-wins) and must stay under the 1 MiB Firestore document limit — fine for prototype scale.
+- Local/legacy real-member persistence uses an atomic server-side JSON store (`data/store.json`) and local filesystem directories (`data/audio/`, `data/photos/`, `data/evidence/`); on Vercel serverless demo sessions, real-member accounts, and all uploaded media persist in Firestore. The shared member store saves the whole store per write (last-write-wins) and must stay under the 1 MiB Firestore document limit — fine for prototype scale. Uploaded media lives in its own documents (`demoMedia/`, `memberMedia/`), so only the ~680 KB per-file cap applies (see `shared/types.ts`).
 - Real-time message updates refresh on navigation/action rather than via WebSockets.
 - Sarvam AI live transcription requires setting `SARVAM_API_KEY` in the server environment.
