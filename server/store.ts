@@ -19,7 +19,7 @@ export const AUDIO_DIR = path.join(DATA_DIR, 'audio');
 export const PHOTOS_DIR = path.join(DATA_DIR, 'photos');
 export const EVIDENCE_DIR = path.join(DATA_DIR, 'evidence');
 
-function ensureDirs(): void {
+export function ensureDirs(): void {
   for (const dir of [DATA_DIR, AUDIO_DIR, PHOTOS_DIR, EVIDENCE_DIR]) {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });

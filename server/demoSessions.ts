@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { StoreSchema } from '../shared/types.ts';
+import { DomainError } from './domain.ts';
 import {
   getAdminFirestore,
   getAdminStorageBucket,
@@ -77,6 +78,7 @@ export class DemoSessionConfigurationError extends Error {
  */
 export function wrapFirebaseBackendError(operation: string, err: unknown): unknown {
   if (
+    err instanceof DomainError ||
     err instanceof DemoSessionConflictError ||
     err instanceof DemoSessionExpiredError ||
     err instanceof DemoSessionNotFoundError ||
@@ -97,7 +99,7 @@ export function wrapFirebaseBackendError(operation: string, err: unknown): unkno
     case 'permission-denied':
     case 7:
       return new DemoSessionConfigurationError(
-        `Firebase denied access while trying to ${operation} (permission-denied). Grant the service account the "Cloud Datastore User" role and make sure the Cloud Firestore API is enabled in Google Cloud IAM.`
+        `Firebase denied access while trying to ${operation} (permission-denied). Grant the service account the "Cloud Datastore User" and "Storage Object Admin" roles, and make sure the Cloud Firestore API and Cloud Storage are enabled in Google Cloud IAM.`
       );
     case 'not-found':
     case 5:

@@ -59,6 +59,7 @@ import {
   EVIDENCE_DIR,
   PHOTOS_DIR,
   createDemoSeedSnapshot,
+  ensureDirs,
   getSeedMediaFile,
   isSeedMediaFile,
   loadStore,
@@ -79,6 +80,12 @@ import {
   isDemoSessionToken,
   type DemoSessionRecord,
 } from './demoSessions.ts';
+import {
+  deleteMemberMedia,
+  getMemberMedia,
+  isMemberMediaStorageActive,
+  putMemberMedia,
+} from './memberMedia.ts';
 
 const SESSION_COOKIE = 'choi_milo_session';
 const SERVERLESS_RUNTIME = Boolean(
@@ -129,12 +136,17 @@ function hashPassword(password: string): string {
 }
 
 function verifyPassword(password: string, stored: string): boolean {
-  const [salt, expectedHex] = stored.split(':');
-  if (!salt || !expectedHex) return false;
-  const derived = crypto.scryptSync(password, salt, 64);
-  const expected = Buffer.from(expectedHex, 'hex');
-  if (derived.length !== expected.length) return false;
-  return crypto.timingSafeEqual(derived, expected);
+  try {
+    const [salt, expectedHex] = stored.split(':');
+    if (!salt || !expectedHex) return false;
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    // A malformed stored hash must fail the check, never crash the request.
+    return false;
+  }
 }
 
 function signSession(userId: string): string {
@@ -551,6 +563,13 @@ async function putRequestMedia(
     await service.putMedia(auth.session.sessionId, fileName, buffer, contentType);
     return;
   }
+  if (isMemberMediaStorageActive()) {
+    await putMemberMedia(kind, fileName, buffer, contentType);
+    return;
+  }
+  // Local filesystem fallback: create directories on demand so uploads never
+  // fail with ENOENT on a cold process.
+  ensureDirs();
   const dest = resolveConfined(mediaDirFor(kind), fileName);
   if (!dest) throw new DomainError('Invalid media destination.', 400);
   fs.writeFileSync(dest, buffer);
@@ -571,6 +590,12 @@ async function readRequestMedia(
     const service = await getDemoSessionService();
     return service.getMedia(auth.session.sessionId, fileName);
   }
+  if (isMemberMediaStorageActive()) {
+    const fromStorage = await getMemberMedia(kind, fileName);
+    if (fromStorage) return fromStorage;
+    // Fall through to the legacy local copy for media uploaded before the
+    // storage backend was enabled.
+  }
   const filePath = resolveConfined(mediaDirFor(kind), fileName);
   if (!filePath || !fs.existsSync(filePath)) return null;
   return {
@@ -587,6 +612,10 @@ async function deleteRequestMedia(req: Request, kind: MediaKind, fileName: strin
     await service.deleteMedia(auth.session.sessionId, fileName);
     return;
   }
+  if (isMemberMediaStorageActive()) {
+    await deleteMemberMedia(kind, fileName);
+  }
+  // Also clean up any legacy local copy.
   const filePath = resolveConfined(mediaDirFor(kind), fileName);
   if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
 }
@@ -878,7 +907,7 @@ app.post('/api/auth/email-otp/verify', async (req, res) => {
     emailOtpChallenges.delete(rawEmail);
 
     const store = await loadSharedStore();
-    let user = store.users.find((u) => !u.isDemo && u.email.toLowerCase() === rawEmail);
+    let user = store.users.find((u) => !u.isDemo && (u.email ?? '').toLowerCase() === rawEmail);
     if (user) {
       user.emailVerified = true;
       user.authProviders = Array.from(new Set([...(user.authProviders ?? []), 'email-otp'])).slice(0, 6);
@@ -991,7 +1020,7 @@ app.post('/api/auth/signup', async (req, res) => {
     }
 
     const store = await loadSharedStore();
-    if (store.users.some((u) => u.email.toLowerCase() === email)) {
+    if (store.users.some((u) => (u.email ?? '').toLowerCase() === email)) {
       throw new DomainError('An account with that email already exists.', 409);
     }
 
@@ -1045,7 +1074,7 @@ app.post('/api/auth/login', async (req, res) => {
     const { email, password } = req.body as { email?: string; password?: string };
     const cleanEmail = (email ?? '').trim().toLowerCase();
     const store = await loadSharedStore();
-    const user = store.users.find((u) => u.email.toLowerCase() === cleanEmail && !u.isDemo);
+    const user = store.users.find((u) => (u.email ?? '').toLowerCase() === cleanEmail && !u.isDemo);
     if (!user || !user.passwordHash || !verifyPassword(password ?? '', user.passwordHash)) {
       throw new DomainError('Invalid email or password.', 401);
     }
@@ -1103,7 +1132,7 @@ app.post('/api/auth/firebase', async (req, res) => {
       (u) =>
         !u.isDemo &&
         (u.firebaseUid === decoded.uid ||
-          (cleanEmail && u.email.toLowerCase() === cleanEmail) ||
+          (cleanEmail && (u.email ?? '').toLowerCase() === cleanEmail) ||
           (cleanPhone && u.phoneNumber === cleanPhone))
     );
 
@@ -1420,11 +1449,18 @@ app.get('/api/audio/:fileName', async (req, res) => {
       return;
     }
     const safePath = resolveConfined(AUDIO_DIR, fileName);
-    if (!safePath || !fs.existsSync(safePath)) {
-      res.status(404).json({ error: 'Audio recording not found.' });
+    if (safePath && fs.existsSync(safePath)) {
+      res.sendFile(safePath);
       return;
     }
-    res.sendFile(safePath);
+    if (isMemberMediaStorageActive()) {
+      const asset = await getMemberMedia('audio', fileName);
+      if (asset) {
+        sendMediaAsset(res, asset);
+        return;
+      }
+    }
+    res.status(404).json({ error: 'Audio recording not found.' });
   } catch (err) {
     handleError(res, err);
   }

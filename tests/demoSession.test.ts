@@ -230,6 +230,15 @@ describe('Demo-session HTTP isolation on Vercel-style serverless API', () => {
     return { status: res.status, json, setCookies };
   }
 
+  it('returns the proper 401 message for unknown credentials instead of a 500', async () => {
+    const badLogin = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: `no-such-user-${Date.now()}@example.com`, password: 'wrongpassword' },
+    });
+    assert.equal(badLogin.status, 401);
+    assert.equal(badLogin.json.error, 'Invalid email or password.');
+  });
+
   it('gives each browser a pristine sandbox, shares persona switches in one browser, and resets on logout', async () => {
     const publicBoot = await call('/api/bootstrap');
     assert.equal(publicBoot.status, 200);
