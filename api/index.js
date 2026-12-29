@@ -155,120 +155,6 @@ var init_audioSynth = __esm({
   }
 });
 
-// server/firebaseAdmin.ts
-import fs from "node:fs";
-import path from "node:path";
-function readFirebaseFileConfig() {
-  if (cachedFileConfig !== void 0) return cachedFileConfig;
-  try {
-    const cfgPath = path.resolve(process.cwd(), "firebase-applet-config.json");
-    if (!fs.existsSync(cfgPath)) {
-      cachedFileConfig = null;
-      return null;
-    }
-    cachedFileConfig = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-    return cachedFileConfig;
-  } catch {
-    cachedFileConfig = null;
-    return null;
-  }
-}
-function usableValue(value) {
-  const trimmed = value?.trim() || "";
-  if (!trimmed || trimmed === "remixed-project-id" || trimmed === "MY_FIREBASE_PROJECT_ID") {
-    return null;
-  }
-  return trimmed;
-}
-function getFirebaseProjectId() {
-  return usableValue(process.env.FIREBASE_PROJECT_ID) || usableValue(process.env.VITE_FIREBASE_PROJECT_ID) || usableValue(readFirebaseFileConfig()?.projectId);
-}
-function getFirestoreDatabaseId() {
-  return usableValue(process.env.FIREBASE_FIRESTORE_DATABASE_ID) || usableValue(process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID) || usableValue(readFirebaseFileConfig()?.firestoreDatabaseId) || "(default)";
-}
-function getFirebaseTargetDiagnostics() {
-  const projectId = getFirebaseProjectId() ?? "(unset)";
-  let credentialProject = null;
-  let credentialSubject = null;
-  try {
-    const serviceAccount = loadFirebaseServiceAccount();
-    if (serviceAccount) {
-      if (typeof serviceAccount.project_id === "string") {
-        credentialProject = serviceAccount.project_id;
-      }
-      if (typeof serviceAccount.client_email === "string") {
-        credentialSubject = serviceAccount.client_email.split("@").pop() ?? null;
-      }
-    }
-  } catch {
-    credentialSubject = "malformed";
-  }
-  return `project="${projectId}", database="${getFirestoreDatabaseId()}"` + (credentialProject && credentialProject !== projectId ? `, service-account-project="${credentialProject}"` : "") + (credentialSubject ? `, service-account="${credentialSubject}"` : ", service-account=unset");
-}
-function loadFirebaseServiceAccount() {
-  const rawJson = usableValue(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) || usableValue(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
-  if (rawJson) {
-    const normalized = rawJson.replace(/^'|'$/g, "");
-    let parsed;
-    try {
-      parsed = JSON.parse(normalized);
-    } catch (err) {
-      throw new Error(
-        `FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON (${err instanceof Error ? err.message : "parse error"}). Paste the raw service-account JSON as one line without surrounding double quotes.`
-      );
-    }
-    if (typeof parsed.private_key === "string") {
-      parsed.private_key = parsed.private_key.replace(/\\n/g, "\n");
-    }
-    return parsed;
-  }
-  const clientEmail = usableValue(process.env.FIREBASE_CLIENT_EMAIL);
-  const privateKey = usableValue(process.env.FIREBASE_PRIVATE_KEY);
-  if (clientEmail && privateKey) {
-    const serviceAccount = {
-      client_email: clientEmail,
-      private_key: privateKey.replace(/\\n/g, "\n")
-    };
-    const projectId = getFirebaseProjectId();
-    if (projectId) serviceAccount.project_id = projectId;
-    return serviceAccount;
-  }
-  return null;
-}
-function hasFirebaseAdminDataCredentials() {
-  try {
-    if (loadFirebaseServiceAccount()) return true;
-  } catch {
-    return true;
-  }
-  return Boolean(usableValue(process.env.GOOGLE_APPLICATION_CREDENTIALS));
-}
-async function getFirebaseAdminApp() {
-  const { getApp: getApp2, getApps, initializeApp, cert } = await import("firebase-admin/app");
-  if (getApps().length) return getApp2();
-  const projectId = getFirebaseProjectId();
-  if (!projectId) {
-    throw new Error("Firebase project configuration is missing or incomplete.");
-  }
-  const options = { projectId };
-  const serviceAccount = loadFirebaseServiceAccount();
-  if (serviceAccount) {
-    options.credential = cert(serviceAccount);
-  }
-  return initializeApp(options);
-}
-async function getAdminFirestore() {
-  const app2 = await getFirebaseAdminApp();
-  const { getFirestore } = await import("firebase-admin/firestore");
-  const databaseId = getFirestoreDatabaseId();
-  return databaseId && databaseId !== "(default)" ? getFirestore(app2, databaseId) : getFirestore(app2);
-}
-var cachedFileConfig;
-var init_firebaseAdmin = __esm({
-  "server/firebaseAdmin.ts"() {
-  }
-});
-
 // server/domain.ts
 import crypto from "node:crypto";
 function makePairKey(userId1, userId2) {
@@ -828,6 +714,146 @@ var init_domain = __esm({
         this.statusCode = statusCode;
       }
     };
+  }
+});
+
+// server/mediaDataUrl.ts
+function parseDataUrl(dataUrl, allowedMimes, maxBytes) {
+  const match = /^data:([^;,]+(?:;[^;,]+)*);base64,([\s\S]+)$/.exec(dataUrl);
+  if (!match) {
+    throw new DomainError("Invalid media payload format.", 400);
+  }
+  const mime = match[1].split(";")[0].trim().toLowerCase();
+  if (!allowedMimes.includes(mime)) {
+    throw new DomainError(`Unsupported file type (${mime}).`, 400);
+  }
+  const buffer = Buffer.from(match[2], "base64");
+  if (buffer.length === 0 || buffer.length > maxBytes) {
+    const limitKb = Math.round(maxBytes / 1024);
+    throw new DomainError(
+      `File is too large (${Math.round(buffer.length / 1024)} KB). Uploads must stay under ${limitKb} KB \u2014 images are auto-compressed on upload, so try a shorter recording or a different photo.`,
+      400
+    );
+  }
+  return { buffer, mime };
+}
+var init_mediaDataUrl = __esm({
+  "server/mediaDataUrl.ts"() {
+    init_domain();
+  }
+});
+
+// server/firebaseAdmin.ts
+import fs from "node:fs";
+import path from "node:path";
+function readFirebaseFileConfig() {
+  if (cachedFileConfig !== void 0) return cachedFileConfig;
+  try {
+    const cfgPath = path.resolve(process.cwd(), "firebase-applet-config.json");
+    if (!fs.existsSync(cfgPath)) {
+      cachedFileConfig = null;
+      return null;
+    }
+    cachedFileConfig = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    return cachedFileConfig;
+  } catch {
+    cachedFileConfig = null;
+    return null;
+  }
+}
+function usableValue(value) {
+  const trimmed = value?.trim() || "";
+  if (!trimmed || trimmed === "remixed-project-id" || trimmed === "MY_FIREBASE_PROJECT_ID") {
+    return null;
+  }
+  return trimmed;
+}
+function getFirebaseProjectId() {
+  return usableValue(process.env.FIREBASE_PROJECT_ID) || usableValue(process.env.VITE_FIREBASE_PROJECT_ID) || usableValue(readFirebaseFileConfig()?.projectId);
+}
+function getFirestoreDatabaseId() {
+  return usableValue(process.env.FIREBASE_FIRESTORE_DATABASE_ID) || usableValue(process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID) || usableValue(readFirebaseFileConfig()?.firestoreDatabaseId) || "(default)";
+}
+function getFirebaseTargetDiagnostics() {
+  const projectId = getFirebaseProjectId() ?? "(unset)";
+  let credentialProject = null;
+  let credentialSubject = null;
+  try {
+    const serviceAccount = loadFirebaseServiceAccount();
+    if (serviceAccount) {
+      if (typeof serviceAccount.project_id === "string") {
+        credentialProject = serviceAccount.project_id;
+      }
+      if (typeof serviceAccount.client_email === "string") {
+        credentialSubject = serviceAccount.client_email.split("@").pop() ?? null;
+      }
+    }
+  } catch {
+    credentialSubject = "malformed";
+  }
+  return `project="${projectId}", database="${getFirestoreDatabaseId()}"` + (credentialProject && credentialProject !== projectId ? `, service-account-project="${credentialProject}"` : "") + (credentialSubject ? `, service-account="${credentialSubject}"` : ", service-account=unset");
+}
+function loadFirebaseServiceAccount() {
+  const rawJson = usableValue(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) || usableValue(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
+  if (rawJson) {
+    const normalized = rawJson.replace(/^'|'$/g, "");
+    let parsed;
+    try {
+      parsed = JSON.parse(normalized);
+    } catch (err) {
+      throw new Error(
+        `FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON (${err instanceof Error ? err.message : "parse error"}). Paste the raw service-account JSON as one line without surrounding double quotes.`
+      );
+    }
+    if (typeof parsed.private_key === "string") {
+      parsed.private_key = parsed.private_key.replace(/\\n/g, "\n");
+    }
+    return parsed;
+  }
+  const clientEmail = usableValue(process.env.FIREBASE_CLIENT_EMAIL);
+  const privateKey = usableValue(process.env.FIREBASE_PRIVATE_KEY);
+  if (clientEmail && privateKey) {
+    const serviceAccount = {
+      client_email: clientEmail,
+      private_key: privateKey.replace(/\\n/g, "\n")
+    };
+    const projectId = getFirebaseProjectId();
+    if (projectId) serviceAccount.project_id = projectId;
+    return serviceAccount;
+  }
+  return null;
+}
+function hasFirebaseAdminDataCredentials() {
+  try {
+    if (loadFirebaseServiceAccount()) return true;
+  } catch {
+    return true;
+  }
+  return Boolean(usableValue(process.env.GOOGLE_APPLICATION_CREDENTIALS));
+}
+async function getFirebaseAdminApp() {
+  const { getApp: getApp2, getApps, initializeApp, cert } = await import("firebase-admin/app");
+  if (getApps().length) return getApp2();
+  const projectId = getFirebaseProjectId();
+  if (!projectId) {
+    throw new Error("Firebase project configuration is missing or incomplete.");
+  }
+  const options = { projectId };
+  const serviceAccount = loadFirebaseServiceAccount();
+  if (serviceAccount) {
+    options.credential = cert(serviceAccount);
+  }
+  return initializeApp(options);
+}
+async function getAdminFirestore() {
+  const app2 = await getFirebaseAdminApp();
+  const { getFirestore } = await import("firebase-admin/firestore");
+  const databaseId = getFirestoreDatabaseId();
+  return databaseId && databaseId !== "(default)" ? getFirestore(app2, databaseId) : getFirestore(app2);
+}
+var cachedFileConfig;
+var init_firebaseAdmin = __esm({
+  "server/firebaseAdmin.ts"() {
   }
 });
 
@@ -4046,25 +4072,6 @@ async function deleteRequestMedia(req, kind, fileName) {
 function sendMediaAsset(res, asset) {
   res.type(asset.contentType).send(asset.buffer);
 }
-function parseDataUrl(dataUrl, allowedMimes, maxBytes) {
-  const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
-  if (!match) {
-    throw new DomainError("Invalid media payload format.", 400);
-  }
-  const mime = match[1].split(";")[0].trim().toLowerCase();
-  if (!allowedMimes.includes(mime)) {
-    throw new DomainError(`Unsupported file type (${mime}).`, 400);
-  }
-  const buffer = Buffer.from(match[2], "base64");
-  if (buffer.length === 0 || buffer.length > maxBytes) {
-    const limitKb = Math.round(maxBytes / 1024);
-    throw new DomainError(
-      `File is too large (${Math.round(buffer.length / 1024)} KB). Uploads must stay under ${limitKb} KB \u2014 images are auto-compressed on upload, so try a shorter recording or a different photo.`,
-      400
-    );
-  }
-  return { buffer, mime };
-}
 function extFromMime(mime) {
   switch (mime) {
     case "audio/webm":
@@ -4126,6 +4133,7 @@ var init_app = __esm({
   "server/app.ts"() {
     init_types();
     init_audioSynth();
+    init_mediaDataUrl();
     init_firebaseAdmin();
     init_domain();
     init_recommendation();

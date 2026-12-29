@@ -149,6 +149,14 @@ export function LettersView({
   const letterElapsedRef = useRef(0);
   const letterCancelRef = useRef(false);
 
+  // Inline voice answer for the initial question exchange
+  const answerRecorderRef = useRef<MediaRecorder | null>(null);
+  const answerStreamRef = useRef<MediaStream | null>(null);
+  const answerChunksRef = useRef<Blob[]>([]);
+  const [answerRecording, setAnswerRecording] = useState(false);
+  const [processingAnswerVoice, setProcessingAnswerVoice] = useState(false);
+  const [answerVoiceLabel, setAnswerVoiceLabel] = useState('');
+
   // Voice Compatibility & Chemistry Check state
   const [compatByMatch, setCompatByMatch] = useState<Record<string, VoiceCompatibilityInsight>>({});
   const [loadingCompat, setLoadingCompat] = useState(false);
@@ -230,6 +238,12 @@ export function LettersView({
     stopReadAloud();
     setShowCompatCard(false);
     setChemistryTimerRunning(false);
+    // Reset the answer draft when switching matches so a drafted answer or an
+    // attached voice clip never leaks into another match's question card.
+    setAnswerText('');
+    setAnswerVoiceId('');
+    setAnswerVoiceLabel('');
+    stopAnswerVoiceRecording();
     if (!effectiveId) {
       setActiveMatch(null);
       setMessages([]);
@@ -672,6 +686,79 @@ export function LettersView({
     }
   };
 
+  const stopAnswerVoiceRecording = () => {
+    answerStreamRef.current?.getTracks().forEach((t) => t.stop());
+    answerStreamRef.current = null;
+    answerRecorderRef.current = null;
+    setAnswerRecording(false);
+  };
+
+  /**
+   * Record a voice answer for the initial question exchange in place: the clip is
+   * uploaded as a question-answer recording, then attached to the pending answer.
+   */
+  const toggleAnswerVoiceRecording = async () => {
+    if (answerRecording) {
+      answerRecorderRef.current?.stop();
+      return;
+    }
+    if (!activeMatch?.theirQuestion) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      answerStreamRef.current = stream;
+      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 24_000 }) : new MediaRecorder(stream);
+      answerChunksRef.current = [];
+      const startedAt = Date.now();
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) answerChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        const finalType = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(answerChunksRef.current, { type: finalType });
+        stopAnswerVoiceRecording();
+        const questionText = activeMatch?.theirQuestion ?? 'Match question answer';
+        if (blob.size === 0) return;
+        if (blob.size > MAX_MEDIA_BYTES) {
+          onNotice(
+            `This voice answer is ${Math.round(blob.size / 1024)} KB — keep clips under ${Math.round(
+              MAX_MEDIA_BYTES / 1024
+            )} KB. Record a shorter take and try again.`,
+            'error'
+          );
+          return;
+        }
+        setProcessingAnswerVoice(true);
+        try {
+          const dataUrl = await blobToDataUrl(blob);
+          const measured = await measureAudioBlob(blob, Math.max(1, (Date.now() - startedAt) / 1000));
+          const res = await api.uploadRecording({
+            dataUrl,
+            kind: 'question-answer',
+            promptText: questionText,
+            measured,
+          });
+          setAnswerVoiceId(res.recording.id);
+          setAnswerVoiceLabel(questionText);
+          onNotice('Voice answer attached — it will be sent with your reply.', 'success');
+        } catch (err) {
+          onNotice(err instanceof Error ? err.message : 'Could not save the voice answer.', 'error');
+        } finally {
+          setProcessingAnswerVoice(false);
+        }
+      };
+      answerRecorderRef.current = recorder;
+      recorder.start(200);
+      setAnswerRecording(true);
+    } catch {
+      onNotice('Microphone permission is required to record a voice answer.', 'error');
+    }
+  };
+
   const handleSubmitAnswer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeMatch) return;
@@ -687,6 +774,7 @@ export function LettersView({
         });
         setAnswerText('');
         setAnswerVoiceId('');
+        setAnswerVoiceLabel('');
         onNotice(
           res.unlocked
             ? 'Both answers received — your conversation is now unlocked!'
@@ -701,6 +789,7 @@ export function LettersView({
         syncMatch(res.match);
         setAnswerText('');
         setAnswerVoiceId('');
+        setAnswerVoiceLabel('');
         if (res.match.exchangeStatus === 'unlocked') {
           onNotice('Both answers received — your conversation is now unlocked!', 'success');
           await refreshThread(res.match.match.id);
@@ -1518,16 +1607,61 @@ export function LettersView({
                           placeholder="Write your answer…"
                           className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-sm"
                         />
-                        <select
-                          value={answerVoiceId}
-                          onChange={(e) => setAnswerVoiceId(e.target.value)}
-                          className="w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs"
-                        >
-                          <option value="">Optional: attach voice clip</option>
-                          {myRecordings.map((r) => (
-                            <option key={r.id} value={r.id}>{r.promptText}</option>
-                          ))}
-                        </select>
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={processingAnswerVoice}
+                              onClick={toggleAnswerVoiceRecording}
+                              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                                answerRecording
+                                  ? 'bg-[#A96B63] text-[#FCF4EC]'
+                                  : 'border border-[var(--border-strong)] hover:bg-[var(--bg-surface-muted)]'
+                              }`}
+                            >
+                              <Mic className="h-3.5 w-3.5" />
+                              <span>
+                                {processingAnswerVoice
+                                  ? 'Saving voice…'
+                                  : answerRecording
+                                    ? 'Stop & attach voice'
+                                    : 'Record voice answer'}
+                              </span>
+                            </button>
+                            {answerVoiceId && !answerRecording && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAnswerVoiceId('');
+                                  setAnswerVoiceLabel('');
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-muted)] hover:text-[#A96B63] cursor-pointer"
+                              >
+                                Remove voice
+                              </button>
+                            )}
+                          </div>
+                          {answerRecording && (
+                            <p className="text-[11px] text-[#A96B63]">
+                              Recording… speak your answer, then tap “Stop & attach voice”.
+                            </p>
+                          )}
+                          {answerVoiceId && !answerRecording && (
+                            <p className="text-[11px] text-[#5A5F47] dark:text-[#D5D9C3]">
+                              Voice attached: “{answerVoiceLabel}” — it will be sent with your answer.
+                            </p>
+                          )}
+                          <select
+                            value={answerVoiceId}
+                            onChange={(e) => setAnswerVoiceId(e.target.value)}
+                            className="w-full rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs"
+                          >
+                            <option value="">Optional: attach a saved voice clip instead</option>
+                            {myRecordings.map((r) => (
+                              <option key={r.id} value={r.id}>{r.promptText}</option>
+                            ))}
+                          </select>
+                        </div>
                         <button
                           type="submit"
                           disabled={submittingExchange}
