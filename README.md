@@ -58,6 +58,7 @@ Defined in `.env.example`:
 npm run dev     # Start full-stack Express + Vite server on port 3000
 npm run build   # Build frontend production bundle into dist/
 npm run build:api # Bundle the Vercel serverless API into api/index.js
+npm run generate:demo-voices # Regenerate real Bulbul voices for demo personas (needs SARVAM_API_KEY)
 npm run start   # Run Express server
 npm run lint    # TypeScript type check (tsc --noEmit)
 npm test        # Run domain rule + demo-session isolation tests (node:test)

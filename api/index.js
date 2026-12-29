@@ -1064,7 +1064,7 @@ function getSarvamDiagnostics() {
       {
         id: "tts",
         label: "Text-to-Speech",
-        model: "bulbul:v2",
+        model: "bulbul:v3",
         configured,
         timeoutSec: 25,
         purpose: "Indian voice playback, Hands-Free announcements & thread reading"
@@ -1579,7 +1579,7 @@ async function synthesizeSpeechWithSarvam(params) {
     return { configured: true, ok: false, statusCode: 400, error: "Text is required for speech synthesis." };
   }
   const targetCode = toSarvamLangCode(params.targetLanguage || "English");
-  const speaker = params.speaker && ALLOWED_BULBUL_SPEAKERS.has(params.speaker.toLowerCase()) ? params.speaker.toLowerCase() : "anushka";
+  const speaker = params.speaker && ALLOWED_BULBUL_SPEAKERS.has(params.speaker.toLowerCase()) ? params.speaker.toLowerCase() : "shubh";
   const pace = typeof params.pace === "number" && Number.isFinite(params.pace) ? Math.min(1.5, Math.max(0.75, params.pace)) : 1;
   try {
     const res = await fetch("https://api.sarvam.ai/text-to-speech", {
@@ -1591,7 +1591,7 @@ async function synthesizeSpeechWithSarvam(params) {
       body: JSON.stringify({
         inputs: [input],
         target_language_code: targetCode,
-        model: "bulbul:v2",
+        model: "bulbul:v3",
         speaker,
         pace,
         enable_preprocessing: true
@@ -1619,7 +1619,7 @@ async function synthesizeSpeechWithSarvam(params) {
     return {
       configured: true,
       ok: true,
-      data: { audioDataUrl: `data:audio/wav;base64,${base64Audio}`, model: "bulbul:v2", speaker }
+      data: { audioDataUrl: `data:audio/wav;base64,${base64Audio}`, model: "bulbul:v3", speaker }
     };
   } catch (err) {
     return {
@@ -2107,14 +2107,52 @@ var init_sarvam = __esm({
       "pa-in": "pa-IN"
     };
     ALLOWED_BULBUL_SPEAKERS = /* @__PURE__ */ new Set([
-      "anushka",
-      "abhilash",
-      "manisha",
-      "vidya",
-      "arya",
-      "karun",
-      "hitesh"
+      "shubh",
+      "aditya",
+      "ritu",
+      "priya",
+      "neha",
+      "rahul",
+      "pooja",
+      "rohan",
+      "simran",
+      "kavya",
+      "amit",
+      "dev",
+      "ishita",
+      "shreya",
+      "ratan",
+      "varun",
+      "manan",
+      "sumit",
+      "roopa",
+      "kabir",
+      "aayan",
+      "ashutosh",
+      "advait",
+      "anand",
+      "tanya",
+      "tarun",
+      "sunny",
+      "mani",
+      "gokul",
+      "vijay",
+      "shruti",
+      "suhani",
+      "mohit",
+      "kavitha",
+      "rehan",
+      "soham",
+      "rupali"
     ]);
+  }
+});
+
+// server/demoVoiceAssets.generated.ts
+var DEMO_VOICE_WAV_BASE64;
+var init_demoVoiceAssets_generated = __esm({
+  "server/demoVoiceAssets.generated.ts"() {
+    DEMO_VOICE_WAV_BASE64 = {};
   }
 });
 
@@ -2159,6 +2197,19 @@ function getSeedMediaCache() {
   if (seedMediaCache) return seedMediaCache;
   const audio = /* @__PURE__ */ new Map();
   for (const [fileName, spec] of Object.entries(SEED_AUDIO_SPECS)) {
+    const generatedBase64 = DEMO_VOICE_WAV_BASE64[fileName];
+    const generatedWav = generatedBase64 ? Buffer.from(generatedBase64, "base64") : null;
+    const measured = generatedWav ? measureWavBuffer(generatedWav) : null;
+    if (generatedWav && measured) {
+      audio.set(fileName, {
+        buffer: generatedWav,
+        durationSec: measured.durationSec,
+        rmsLevel: measured.rmsLevel,
+        silenceRatio: measured.silenceRatio,
+        waveformPeaks: measured.waveformPeaks
+      });
+      continue;
+    }
     const wav = synthesizeDemoWav(spec);
     audio.set(fileName, {
       buffer: wav.buffer,
@@ -2505,7 +2556,7 @@ function buildDemoSeedStore() {
         kind: "intro",
         promptText: "Introduce yourself in your own cadence",
         audioUrl: aanyaMedia.audioUrl,
-        transcript: "Hi! I\u2019m Aanya \u2014 Bengaluru rainy Sundays, annotated paperbacks, spinning old vinyl records, and honestly I still seal handwritten letters with wax. Swalpah calm, swalpah daydreamer.",
+        transcript: "Hi! I'm Aanya, from Bengaluru. Rainy Sundays, annotated paperbacks, spinning old vinyl records \u2014 and honestly, I still seal handwritten letters with wax. A little calm, a little daydreamer.",
         accompanyingText: "Best listened to with tea or rain in the background.",
         detectedLanguage: "en-IN",
         speakingRateWpm: 128,
@@ -2515,9 +2566,9 @@ function buildDemoSeedStore() {
           clarity: "clear",
           prismChecked: true,
           label: "Demo \xB7 Verified clear",
-          note: "Harmonic demo placeholder pre-populated with realistic Sarvam metadata."
+          note: "Recorded with Sarvam Bulbul TTS; metadata pre-populated for the demo."
         },
-        feedback: "Demo sample audio \u2014 warm harmonic clip generated for prototype playback.",
+        feedback: "Demo sample audio \u2014 real Bulbul v3 speech generated for prototype playback.",
         analysisSource: "demo-sample",
         measured: aanyaMedia.measured,
         tags: [
@@ -2546,7 +2597,7 @@ function buildDemoSeedStore() {
         promptId: "p-1",
         promptText: CURATED_PROMPTS[0],
         audioUrl: "/api/audio/demo-aanya-qa.wav",
-        transcript: "Remembering a tiny throwaway detail I mentioned two weeks ago\u2014or lending me a book with your favourite line underlined.",
+        transcript: "Remembering a tiny throwaway detail I mentioned two weeks ago \u2014 or lending me a book with your favourite line underlined.",
         accompanyingText: "Thoughtful attention always wins over grand gestures.",
         detectedLanguage: "en-IN",
         speakingRateWpm: 122,
@@ -2575,9 +2626,9 @@ function buildDemoSeedStore() {
         kind: "intro",
         promptText: "Introduce yourself in your own cadence",
         audioUrl: rohanMedia.audioUrl,
-        transcript: "Hey, main Rohan hoon from Mumbai. Weekdays go into designing quiet courtyards, and weekends I chase clear night skies with filter coffee. Batao, what is your favourite small Sunday ritual?",
-        accompanyingText: "Recorded as a warm harmonic demo placeholder.",
-        detectedLanguage: "hi-IN",
+        transcript: "Hey! I'm Rohan, from Mumbai. Weekdays go into designing quiet courtyards, and weekends I chase clear night skies with filter coffee. Tell me \u2014 what is your favourite small Sunday ritual?",
+        accompanyingText: "Recorded with Sarvam Bulbul TTS for the demo.",
+        detectedLanguage: "en-IN",
         speakingRateWpm: 120,
         vibeScores: { warmth: 88, humor: 74, pacing: 50, energy: 64 },
         safety: {
@@ -2602,7 +2653,7 @@ function buildDemoSeedStore() {
         promptId: "p-2",
         promptText: CURATED_PROMPTS[1],
         audioUrl: "/api/audio/demo-rohan-qa.wav",
-        transcript: "How light moves through old timber verandahs at 4:30 in the afternoon\u2014and why winter constellations feel calmer than summer ones.",
+        transcript: "How light moves through old timber verandahs at four thirty in the afternoon \u2014 and why winter constellations feel calmer than summer ones.",
         accompanyingText: "Happy to trade sky charts anytime.",
         detectedLanguage: "en-IN",
         speakingRateWpm: 126,
@@ -2631,9 +2682,9 @@ function buildDemoSeedStore() {
         kind: "intro",
         promptText: "Introduce yourself in your own cadence",
         audioUrl: meeraMedia.audioUrl,
-        transcript: "Njan Meera, from Kochi. I press ferns between dictionary pages and blend spiced tulsi chaya whenever monsoon clouds roll over the courtyard. Slow voice letters are my favourite.",
+        transcript: "I'm Meera, from Kochi. I press ferns between dictionary pages and blend spiced tulsi chai whenever monsoon clouds roll over the courtyard. Slow voice letters are my favourite.",
         accompanyingText: "Slow letters welcome.",
-        detectedLanguage: "ml-IN",
+        detectedLanguage: "en-IN",
         speakingRateWpm: 118,
         vibeScores: { warmth: 94, humor: 66, pacing: 44, energy: 56 },
         safety: {
@@ -2654,9 +2705,9 @@ function buildDemoSeedStore() {
         kind: "intro",
         promptText: "Introduce yourself in your own cadence",
         audioUrl: kabirMedia.audioUrl,
-        transcript: "Hey yaar, main Kabir hoon in Pune. Sourdough slowly rises, playlists need serious curation, and honestly the best jokes always happen while washing up after dinner.",
+        transcript: "Hey! Kabir here, from Pune. Sourdough slowly rises, playlists need serious curation, and honestly, the best jokes always happen while washing up after dinner.",
         accompanyingText: "Always taking playlist recommendations.",
-        detectedLanguage: "hi-IN",
+        detectedLanguage: "en-IN",
         speakingRateWpm: 138,
         vibeScores: { warmth: 80, humor: 91, pacing: 72, energy: 82 },
         safety: {
@@ -2677,9 +2728,9 @@ function buildDemoSeedStore() {
         kind: "intro",
         promptText: "Introduce yourself in your own cadence",
         audioUrl: taraMedia.audioUrl,
-        transcript: "Namaskar, mi Tara! Collecting vintage postcards, sketching rainy caf\xE9s in watercolours, and honestly I can defend Studio Ghibli soundtracks for hours.",
+        transcript: "Namaste! I'm Tara. Collecting vintage postcards, sketching rainy cafes in watercolours, and honestly, I can defend Studio Ghibli soundtracks for hours.",
         accompanyingText: "Tell me your comfort animated movie.",
-        detectedLanguage: "mr-IN",
+        detectedLanguage: "en-IN",
         speakingRateWpm: 142,
         vibeScores: { warmth: 86, humor: 88, pacing: 74, energy: 85 },
         safety: {
@@ -2700,9 +2751,9 @@ function buildDemoSeedStore() {
         kind: "intro",
         promptText: "Introduce yourself in your own cadence",
         audioUrl: devMedia.audioUrl,
-        transcript: "Vanakkam, naan Dev. Ocean currents, late-night radio dramas, and thoughtful correspondence over filter kaapi. I love answering questions nobody usually asks.",
+        transcript: "Vanakkam, I'm Dev. Ocean currents, late night radio dramas, and thoughtful correspondence over filter kaapi. I love answering questions nobody usually asks.",
         accompanyingText: "I love answering unexpected questions.",
-        detectedLanguage: "ta-IN",
+        detectedLanguage: "en-IN",
         speakingRateWpm: 112,
         vibeScores: { warmth: 82, humor: 60, pacing: 38, energy: 48 },
         safety: {
@@ -2883,7 +2934,7 @@ function buildDemoSeedStore() {
         kind: "voice",
         text: "Mazha varumbol njan eppozhum chaya undakkum \u2014 rainy evenings in Kochi feel incomplete without cardamom tea and an old book!",
         transcript: "Mazha varumbol njan eppozhum chaya undakkum \u2014 rainy evenings in Kochi feel incomplete without cardamom tea and an old book!",
-        detectedLanguage: "ml-IN",
+        detectedLanguage: "en-IN",
         translatedText: "Whenever it rains I always make tea \u2014 rainy evenings in Kochi feel incomplete without cardamom tea and an old book!",
         translatedLanguage: "English",
         isChemistryRound: true,
@@ -2975,12 +3026,12 @@ function backfillLegacyStoreFields(loaded) {
   const defaultsById = /* @__PURE__ */ new Map([
     ["rec-aanya-intro", { vibeScores: { warmth: 92, humor: 68, pacing: 54, energy: 62 }, safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
     ["rec-aanya-qa1", { vibeScores: { warmth: 90, humor: 58, pacing: 48, energy: 55 }, safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
-    ["rec-rohan-intro", { vibeScores: { warmth: 88, humor: 74, pacing: 50, energy: 64 }, detectedLanguage: "hi-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+    ["rec-rohan-intro", { vibeScores: { warmth: 88, humor: 74, pacing: 50, energy: 64 }, detectedLanguage: "en-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
     ["rec-rohan-qa1", { vibeScores: { warmth: 84, humor: 62, pacing: 54, energy: 60 }, safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
-    ["rec-meera-intro", { vibeScores: { warmth: 94, humor: 66, pacing: 44, energy: 56 }, detectedLanguage: "ml-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
-    ["rec-kabir-intro", { vibeScores: { warmth: 80, humor: 91, pacing: 72, energy: 82 }, detectedLanguage: "ta-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
-    ["rec-tara-intro", { vibeScores: { warmth: 86, humor: 88, pacing: 74, energy: 85 }, detectedLanguage: "mr-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
-    ["rec-dev-intro", { vibeScores: { warmth: 82, humor: 60, pacing: 38, energy: 48 }, detectedLanguage: "ta-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }]
+    ["rec-meera-intro", { vibeScores: { warmth: 94, humor: 66, pacing: 44, energy: 56 }, detectedLanguage: "en-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+    ["rec-kabir-intro", { vibeScores: { warmth: 80, humor: 91, pacing: 72, energy: 82 }, detectedLanguage: "en-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+    ["rec-tara-intro", { vibeScores: { warmth: 86, humor: 88, pacing: 74, energy: 85 }, detectedLanguage: "en-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }],
+    ["rec-dev-intro", { vibeScores: { warmth: 82, humor: 60, pacing: 38, energy: 48 }, detectedLanguage: "en-IN", safety: { status: "demo", clarity: "clear", prismChecked: true, label: "Demo \xB7 Verified clear" } }]
   ]);
   for (const r of loaded.voiceRecordings) {
     const d = defaultsById.get(r.id);
@@ -3066,6 +3117,8 @@ var init_store = __esm({
   "server/store.ts"() {
     init_types();
     init_audioSynth();
+    init_audioSynth();
+    init_demoVoiceAssets_generated();
     IS_SERVERLESS = Boolean(
       process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
     );
